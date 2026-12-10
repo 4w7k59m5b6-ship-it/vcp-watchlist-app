@@ -11,7 +11,9 @@
 
 建立 Token：GitHub → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate：
 - **Repository access**：Only select repositories → 只揀 `vcp_auto_bot`
-- **Repository permissions**：`Contents` → **Read-only**（其餘全部 No access）
+- **Repository permissions**：
+  - 只睇 Plan A / B 價位：`Contents` → **Read-only**
+  - 如要使用 **「持倉」分頁跨裝置記錄買入／止損／2R・3R 賣出目標**（寫入 `vcp_auto_bot/data/my_positions.json`）：`Contents` → **Read and write**（其餘全部 No access）
 - Expiration 最長一年，到期要重新貼一個新 Token
 
 然後喺 App ⚙ 設定貼入「GitHub 唯讀 Token」。每隻股會顯示 `A / B / 止損` 同現價距離 B 價嘅百分比（已破 B 會高亮）；價位資料超過 4 日未更新會轉灰並提示。

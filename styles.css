@@ -58,20 +58,32 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
-.topbar-title {
+.topbar-tabs {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 18px;
 }
 
-.tab-active {
-  font-size: 17px;
-  font-weight: 700;
-  position: relative;
+.tab-btn {
+  background: none;
+  border: none;
   padding: 6px 2px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  position: relative;
+  cursor: pointer;
 }
 
-.tab-active::after {
+.tab-btn.active {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.tab-btn.active::after {
   content: "";
   position: absolute;
   left: 50%;
@@ -292,6 +304,108 @@ body {
   font-weight: 500;
   color: #2563eb;
   font-variant-numeric: tabular-nums;
+}
+
+.pos-strip {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-strip-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pos-targets {
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.row-footer {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.row-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pill-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.pill-held {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+
+.pill-stop {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.pill-target {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.row-action-btn {
+  background: var(--surface);
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.row-action-btn:active {
+  background: #e5e7eb;
+}
+
+.pos-toolbar {
+  padding: 10px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.modal-err {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fee2e2;
+  color: #b91c1c;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.hidden {
+  display: none !important;
 }
 
 .vol-ratio {

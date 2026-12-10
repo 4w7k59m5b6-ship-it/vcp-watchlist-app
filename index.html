@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" href="icon.svg" />
-  <link rel="stylesheet" href="styles.css?v=5" />
+  <link rel="stylesheet" href="styles.css?v=7" />
 </head>
 <body data-color-mode="cn">
   <header class="topbar">
@@ -23,9 +23,15 @@
         </svg>
       </button>
     </div>
-    <div class="topbar-title">
-      <span id="watchlistTitle" class="tab-active">VCP</span>
-      <span id="stockCountBadge" class="count-badge">0</span>
+    <div class="topbar-tabs" role="tablist" aria-label="清單切換">
+      <button id="tabVcpBtn" class="tab-btn active" type="button" role="tab" aria-selected="true">
+        <span id="watchlistTitle">VCP</span>
+        <span id="stockCountBadge" class="count-badge">0</span>
+      </button>
+      <button id="tabPosBtn" class="tab-btn" type="button" role="tab" aria-selected="false">
+        <span>持倉</span>
+        <span id="posCountBadge" class="count-badge">0</span>
+      </button>
     </div>
     <div class="topbar-right">
       <button id="settingsBtn" class="icon-btn" type="button" aria-label="設定" title="設定">
@@ -157,6 +163,57 @@
     </div>
   </div>
 
-  <script src="app.js?v=5"></script>
+  <!-- 持倉 / 賣出目標編輯彈窗（寫入 Private vcp_auto_bot/data/my_positions.json） -->
+  <div id="posModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="posModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="posModalTitle">記錄買入 / 持倉</h2>
+        <button id="closePosModalBtn" class="icon-btn" type="button" aria-label="關閉">✕</button>
+      </div>
+      <div id="posModalErr" class="modal-err hidden"></div>
+      <form id="posForm" class="settings-form">
+        <div class="field-row">
+          <label class="field">
+            <span>股票代號</span>
+            <input id="posSymbol" type="text" autocomplete="off" spellcheck="false" placeholder="例如 HST" required />
+          </label>
+          <label class="field">
+            <span>買入股數</span>
+            <input id="posShares" type="number" min="0.0001" step="any" placeholder="例如 261" required />
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span>買入均價 (USD)</span>
+            <input id="posAvgCost" type="number" min="0.01" step="0.01" placeholder="例如 26.05" required />
+          </label>
+          <label class="field">
+            <span>止損價 (Stop)</span>
+            <input id="posStop" type="number" min="0.01" step="0.01" placeholder="例如 25.36" />
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span>2R 賣出目標</span>
+            <input id="posTarget2r" type="number" min="0.01" step="0.01" placeholder="自動計算" />
+          </label>
+          <label class="field">
+            <span>3R 賣出目標</span>
+            <input id="posTarget3r" type="number" min="0.01" step="0.01" placeholder="自動計算" />
+          </label>
+        </div>
+        <label class="field">
+          <span>備註（可留空）</span>
+          <input id="posNote" type="text" maxlength="60" placeholder="例如 Plan A 半倉 / 破B加倉" />
+        </label>
+        <div class="modal-actions">
+          <button id="deletePosBtn" type="button" class="btn-danger hidden">已賣出（平倉）</button>
+          <button id="savePosBtn" type="submit" class="btn-primary">儲存至雲端</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="app.js?v=7"></script>
 </body>
 </html>

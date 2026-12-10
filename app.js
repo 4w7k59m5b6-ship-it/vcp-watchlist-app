@@ -6,7 +6,9 @@ const DATA_BASE_URL = "https://data.alpaca.markets";
 const INDEX_SYMBOLS = ["DIA", "QQQ", "SPY"];
 const REQUEST_TIMEOUT_MS = 10000;
 const LEVELS_PATH = "output/vcp_candidates.json";
+const POSITIONS_PATH = "data/my_positions.json";
 const LEVELS_TTL_MS = 5 * 60 * 1000;
+const POSITIONS_TTL_MS = 60 * 1000;
 const LEVELS_RETRY_MS = 60 * 1000;
 const LEVELS_STALE_DAYS = 4;
 
@@ -366,6 +368,107 @@ function getBreakoutTier(price, volRatio, levels, isStale = false) {
   return "";
 }
 
+function round2(v) {
+  return Math.round(v * 100) / 100;
+}
+
+/** Pure UTF-8 <-> Base64 (works in both browsers and headless V8 without TextEncoder/atob). */
+const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function encodeUtf8Base64(str) {
+  const bytes = [];
+  const s = unescape(encodeURIComponent(String(str)));
+  for (let i = 0; i < s.length; i++) bytes.push(s.charCodeAt(i));
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    out += B64_CHARS[b0 >> 2];
+    out += B64_CHARS[((b0 & 3) << 4) | (b1 >> 4)];
+    out += has1 ? B64_CHARS[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+    out += has2 ? B64_CHARS[b2 & 63] : "=";
+  }
+  return out;
+}
+
+function decodeUtf8Base64(b64) {
+  const clean = String(b64 || "").replace(/[^A-Za-z0-9+/=]/g, "");
+  let bin = "";
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = B64_CHARS.indexOf(clean[i]);
+    const c1 = B64_CHARS.indexOf(clean[i + 1]);
+    const c2 = clean[i + 2] === "=" ? -1 : B64_CHARS.indexOf(clean[i + 2]);
+    const c3 = clean[i + 3] === "=" ? -1 : B64_CHARS.indexOf(clean[i + 3]);
+    bin += String.fromCharCode((c0 << 2) | (c1 >> 4));
+    if (c2 >= 0) bin += String.fromCharCode(((c1 & 15) << 4) | (c2 >> 2));
+    if (c3 >= 0) bin += String.fromCharCode(((c2 & 3) << 6) | c3);
+  }
+  return decodeURIComponent(escape(bin));
+}
+
+function parsePositionsJson(json) {
+  const map = {};
+  const raw = json && typeof json === "object" && json.positions && typeof json.positions === "object"
+    ? json.positions
+    : {};
+  for (const [rawKey, item] of Object.entries(raw)) {
+    if (!item || typeof item !== "object") continue;
+    const sym = normalizeLevelSymbol(rawKey);
+    const shares = positiveNumOrNull(Number(item.shares));
+    const avgCost = positiveNumOrNull(Number(item.avg_cost));
+    if (!sym || shares === null || avgCost === null) continue;
+    map[sym] = {
+      shares,
+      avg_cost: round2(avgCost),
+      stop_price: positiveNumOrNull(Number(item.stop_price)),
+      target_2r: positiveNumOrNull(Number(item.target_2r)),
+      target_3r: positiveNumOrNull(Number(item.target_3r)),
+      entry_date: String(item.entry_date || "").slice(0, 10),
+      note: String(item.note || "").trim().slice(0, 60),
+    };
+  }
+  return map;
+}
+
+function computeDefaultTargets(avgCost, stopPrice) {
+  const c = positiveNumOrNull(Number(avgCost));
+  const s = positiveNumOrNull(Number(stopPrice));
+  if (c === null || s === null || c <= s) {
+    return { target2r: null, target3r: null };
+  }
+  const r = c - s;
+  return { target2r: round2(c + 2 * r), target3r: round2(c + 3 * r) };
+}
+
+function computePositionPnl(price, pos) {
+  if (typeof price !== "number" || Number.isNaN(price) || !pos || !(pos.shares > 0) || !(pos.avg_cost > 0)) {
+    return null;
+  }
+  const costVal = pos.shares * pos.avg_cost;
+  const marketValue = pos.shares * price;
+  const pnlUsd = marketValue - costVal;
+  const pnlPct = ((price - pos.avg_cost) / pos.avg_cost) * 100;
+  return { pnlUsd, pnlPct, marketValue };
+}
+
+function getSellSignal(price, pos) {
+  if (typeof price !== "number" || Number.isNaN(price) || !pos) return "";
+  if (pos.stop_price !== null && price <= pos.stop_price) return "stop";
+  if (pos.target_3r !== null && price >= pos.target_3r) return "3r";
+  if (pos.target_2r !== null && price >= pos.target_2r) return "2r";
+  return "";
+}
+
+function formatSignedUsd(val) {
+  if (typeof val !== "number" || Number.isNaN(val)) return "—";
+  const sign = val > 0 ? "+" : val < 0 ? "-" : "";
+  const abs = Math.abs(val);
+  return abs >= 1000 ? `${sign}$${(abs / 1000).toFixed(2)}k` : `${sign}$${abs.toFixed(0)}`;
+}
+
 // Export pure functions when running under Node.js for automated verification
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
@@ -393,6 +496,13 @@ if (typeof module !== "undefined" && module.exports) {
     computePositionShares,
     formatUsdShort,
     formatSizingLine,
+    encodeUtf8Base64,
+    decodeUtf8Base64,
+    parsePositionsJson,
+    computeDefaultTargets,
+    computePositionPnl,
+    getSellSignal,
+    formatSignedUsd,
   };
 }
 
@@ -400,18 +510,24 @@ if (typeof module !== "undefined" && module.exports) {
 if (typeof window !== "undefined" && typeof document !== "undefined") {
   const state = {
     settings: { ...DEFAULT_SETTINGS },
+    activeTab: "vcp", // "vcp" | "positions"
     rows: [],
+    posRows: [],
     sortKey: "changePct",
     sortDir: "desc",
     timerId: null,
     isFetching: false,
     barsCache: { key: "", map: {} },
     levels: { map: {}, updatedAt: null, exposureCeilingPct: 100, ts: 0, sig: "", status: "off", error: "" },
+    positions: { map: {}, sha: null, ts: 0, sig: "", status: "off", error: "" },
   };
 
   const els = {
+    tabVcpBtn: document.getElementById("tabVcpBtn"),
+    tabPosBtn: document.getElementById("tabPosBtn"),
     watchlistTitle: document.getElementById("watchlistTitle"),
     stockCountBadge: document.getElementById("stockCountBadge"),
+    posCountBadge: document.getElementById("posCountBadge"),
     statusText: document.getElementById("statusText"),
     updatedAt: document.getElementById("updatedAt"),
     listContainer: document.getElementById("listContainer"),
@@ -433,6 +549,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     inputAccountUsd: document.getElementById("inputAccountUsd"),
     inputRiskPct: document.getElementById("inputRiskPct"),
     inputMaxPosPct: document.getElementById("inputMaxPosPct"),
+    posModal: document.getElementById("posModal"),
+    posModalTitle: document.getElementById("posModalTitle"),
+    closePosModalBtn: document.getElementById("closePosModalBtn"),
+    posModalErr: document.getElementById("posModalErr"),
+    posForm: document.getElementById("posForm"),
+    posSymbol: document.getElementById("posSymbol"),
+    posShares: document.getElementById("posShares"),
+    posAvgCost: document.getElementById("posAvgCost"),
+    posStop: document.getElementById("posStop"),
+    posTarget2r: document.getElementById("posTarget2r"),
+    posTarget3r: document.getElementById("posTarget3r"),
+    posNote: document.getElementById("posNote"),
+    deletePosBtn: document.getElementById("deletePosBtn"),
+    savePosBtn: document.getElementById("savePosBtn"),
   };
 
   function loadSettings() {
@@ -515,23 +645,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     });
   }
 
-  function renderList() {
-    renderSortArrows();
+  function renderTabs() {
+    const isVcp = state.activeTab === "vcp";
+    els.tabVcpBtn.classList.toggle("active", isVcp);
+    els.tabVcpBtn.setAttribute("aria-selected", String(isVcp));
+    els.tabPosBtn.classList.toggle("active", !isVcp);
+    els.tabPosBtn.setAttribute("aria-selected", String(!isVcp));
     els.stockCountBadge.textContent = String(state.rows.length);
+    els.posCountBadge.textContent = String(Object.keys(state.positions.map || {}).length);
+  }
 
-    if (!state.settings.apiKey || !state.settings.secretKey) {
-      els.listContainer.innerHTML = `
-        <div class="empty-state">
-          <h3>尚未設定 Alpaca API Key</h3>
-          <p>請先輸入你嘅免費 Alpaca Paper API Key。<br/>Key 只會儲存在你部手機瀏覽器本機，安全唔會外洩。</p>
-          <button id="openSetupInline" class="btn-primary" style="max-width:200px;margin:0 auto;">立即設定 Key</button>
-        </div>
-      `;
-      const btn = document.getElementById("openSetupInline");
-      if (btn) btn.addEventListener("click", openModal);
-      return;
-    }
-
+  function renderVcpList() {
     if (state.rows.length === 0) {
       els.listContainer.innerHTML = `
         <div class="empty-state">
@@ -566,6 +690,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           : "";
         const sigTier = getBreakoutTier(row.price, row.volRatio, row.levels, row.levelsStale);
         const rowCls = sigTier ? `stock-row signal-${sigTier}` : "stock-row";
+        const pos = state.positions.map[normalizeLevelSymbol(row.symbol)] || null;
+        const heldBadge = pos
+          ? `<span class="pill-badge pill-held">已持倉 ${pos.shares}股</span>`
+          : "";
+        const actionBtn = state.settings.ghToken
+          ? `<button class="row-action-btn" type="button" data-action-pos="${escapeHtml(row.symbol)}">${pos ? "✎ 持倉" : "＋ 買入"}</button>`
+          : "";
+        const footerHtml = heldBadge || actionBtn
+          ? `<div class="row-footer"><div class="row-badges">${heldBadge}</div>${actionBtn}</div>`
+          : "";
         return `
           <a class="${rowCls}" href="${tvUrl}" target="_blank" rel="noopener noreferrer">
             <div class="cell-name">
@@ -578,12 +712,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             <div class="cell-num">${formatPrice(row.price)}${trigHtml}</div>
             <div class="cell-num ${cls}">${formatChangePct(row.changePct)}</div>
             <div class="cell-num cell-vol">${formatVolume(row.volume)}<div class="vol-ratio${row.volRatio !== null && row.volRatio >= 1.5 ? " hot" : ""}">${formatRatio(row.volRatio)}</div></div>
-            ${levelsHtml}${sizingHtml}
+            ${levelsHtml}${sizingHtml}${footerHtml}
           </a>
         `;
       })
       .join("");
     if (sorted.some((r) => formatLevelsLine(r.levels))) {
+      const sizingNote = state.settings.accountUsd > 0
+        ? '<br/>倉位：A(半倉)＝50%試倉；B(標準)＝未入A時100%滿倉（已入A則破B補至B股數）'
+        : '';
       els.listContainer.insertAdjacentHTML(
         "beforeend",
         '<div class="levels-legend">' +
@@ -591,8 +728,140 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           '距 B：現價相對 B 價嘅百分比；已破 B：現價 ≥ B 價<br/>' +
           '<span class="legend-swatch sw-a"></span>≥A + 1.5x量（初級放量）　' +
           '<span class="legend-swatch sw-b"></span>≥B + 1.5x量（確認放量突破）' +
+          sizingNote +
         '</div>'
       );
+    }
+  }
+
+  function renderPositionsList() {
+    if (!state.settings.ghToken) {
+      els.listContainer.innerHTML = `
+        <div class="empty-state">
+          <h3>尚未設定 GitHub Token</h3>
+          <p>持倉資料會加密存於你嘅 Private Repo <code>data/my_positions.json</code>（PC 與手機同步）。請先喺 ⚙ 設定貼入具 <code>Contents: Read and write</code> 權限嘅 Token。</p>
+          <button id="openSetupPosInline" class="btn-primary" style="max-width:200px;margin:0 auto;">開啟設定</button>
+        </div>
+      `;
+      const btn = document.getElementById("openSetupPosInline");
+      if (btn) btn.addEventListener("click", openModal);
+      return;
+    }
+
+    let totalPnl = 0;
+    let totalCost = 0;
+    for (const row of state.posRows) {
+      if (row.pnl && row.pos) {
+        totalPnl += row.pnl.pnlUsd;
+        totalCost += row.pos.shares * row.pos.avg_cost;
+      }
+    }
+    const totalPct = totalCost > 0 ? (totalPnl / totalCost) * 100 : null;
+    const totalCls = totalPnl > 0 ? "up" : totalPnl < 0 ? "down" : "flat";
+    const summaryText = state.posRows.length > 0 && totalPct !== null
+      ? `總浮動盈虧：<strong class="${totalCls}">${formatSignedUsd(totalPnl)} (${formatChangePct(totalPct)})</strong>`
+      : "私人雲端同步（PC / 手機共用）";
+
+    const toolbarHtml = `
+      <div class="pos-toolbar">
+        <span>${summaryText}</span>
+        <button id="addPosManualBtn" class="row-action-btn" type="button">＋ 手動新增</button>
+      </div>
+    `;
+
+    if (state.posRows.length === 0) {
+      els.listContainer.innerHTML = toolbarHtml + `
+        <div class="empty-state">
+          <h3>暫時未有持倉記錄</h3>
+          <p>可喺 <b>VCP</b> 分頁點「＋ 買入」直接帶入價位，或按右上「＋ 手動新增」記錄你已買入嘅股票同賣出目標。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const sorted = sortRows(state.posRows, state.sortKey, state.sortDir);
+    const rowsHtml = sorted
+      .map((row) => {
+        const cls = row.changePct > 0 ? "up" : row.changePct < 0 ? "down" : "flat";
+        const tvUrl = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(row.symbol)}`;
+        const pos = row.pos;
+        const pnl = row.pnl;
+        const pnlCls = pnl ? (pnl.pnlUsd > 0 ? "up" : pnl.pnlUsd < 0 ? "down" : "flat") : "flat";
+        const pnlStr = pnl ? `${formatSignedUsd(pnl.pnlUsd)} (${formatChangePct(pnl.pnlPct)})` : "—";
+
+        const sig = getSellSignal(row.price, pos);
+        let badgeHtml = "";
+        let rowCls = "stock-row";
+        if (sig === "stop") {
+          badgeHtml = '<span class="pill-badge pill-stop">🚨 觸及止損</span>';
+          rowCls = "stock-row signal-b";
+        } else if (sig === "3r") {
+          badgeHtml = '<span class="pill-badge pill-target">🎯 達 3R 目標</span>';
+          rowCls = "stock-row signal-a";
+        } else if (sig === "2r") {
+          badgeHtml = '<span class="pill-badge pill-target">🎯 達 2R 目標</span>';
+          rowCls = "stock-row signal-a";
+        }
+
+        const targetParts = [];
+        if (pos.stop_price !== null) targetParts.push(`止損 ${pos.stop_price.toFixed(2)}`);
+        if (pos.target_2r !== null) targetParts.push(`2R ${pos.target_2r.toFixed(2)}`);
+        if (pos.target_3r !== null) targetParts.push(`3R ${pos.target_3r.toFixed(2)}`);
+        const targetLine = targetParts.length > 0 ? targetParts.join(" · ") : "未設賣出目標";
+        const noteStr = pos.note ? ` · ${escapeHtml(pos.note)}` : "";
+
+        return `
+          <a class="${rowCls}" href="${tvUrl}" target="_blank" rel="noopener noreferrer">
+            <div class="cell-name">
+              <div class="company-name">${escapeHtml(row.name)}</div>
+              <div class="ticker-sub">
+                <span class="us-badge">US</span>
+                <span class="ticker-code">${escapeHtml(row.symbol)}</span>
+              </div>
+            </div>
+            <div class="cell-num">${formatPrice(row.price)}</div>
+            <div class="cell-num ${cls}">${formatChangePct(row.changePct)}</div>
+            <div class="cell-num cell-vol">${formatVolume(row.volume)}<div class="vol-ratio${row.volRatio !== null && row.volRatio >= 1.5 ? " hot" : ""}">${formatRatio(row.volRatio)}</div></div>
+            <div class="pos-strip">
+              <div class="pos-strip-top">
+                <span><b>${pos.shares}股</b> @ $${pos.avg_cost.toFixed(2)}</span>
+                <span class="${pnlCls}"><b>${pnlStr}</b></span>
+              </div>
+              <div class="pos-targets">${escapeHtml(targetLine)}${noteStr}</div>
+            </div>
+            <div class="row-footer">
+              <div class="row-badges">${badgeHtml}</div>
+              <button class="row-action-btn" type="button" data-action-pos="${escapeHtml(row.symbol)}">✎ 編輯 / 平倉</button>
+            </div>
+          </a>
+        `;
+      })
+      .join("");
+
+    els.listContainer.innerHTML = toolbarHtml + rowsHtml;
+  }
+
+  function renderList() {
+    renderSortArrows();
+    renderTabs();
+
+    if (!state.settings.apiKey || !state.settings.secretKey) {
+      els.listContainer.innerHTML = `
+        <div class="empty-state">
+          <h3>尚未設定 Alpaca API Key</h3>
+          <p>請先輸入你嘅免費 Alpaca Paper API Key。<br/>Key 只會儲存在你部手機瀏覽器本機，安全唔會外洩。</p>
+          <button id="openSetupInline" class="btn-primary" style="max-width:200px;margin:0 auto;">立即設定 Key</button>
+        </div>
+      `;
+      const btn = document.getElementById("openSetupInline");
+      if (btn) btn.addEventListener("click", openModal);
+      return;
+    }
+
+    if (state.activeTab === "positions") {
+      renderPositionsList();
+    } else {
+      renderVcpList();
     }
   }
 
@@ -678,6 +947,117 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return { text: ` · 價位 ${label}`, isError: false };
   }
 
+  /** Read my_positions.json (with sha) from private vcp_auto_bot repo. 404 = empty positions. */
+  async function fetchPositionsRemote() {
+    const { ghToken, ghRepo } = state.settings;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const resp = await fetch(`https://api.github.com/repos/${ghRepo}/contents/${POSITIONS_PATH}`, {
+        headers: {
+          Authorization: `Bearer ${ghToken}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        signal: controller.signal,
+      });
+      if (resp.status === 404) {
+        return { map: {}, sha: null };
+      }
+      if (!resp.ok) {
+        const err = new Error(`HTTP ${resp.status}`);
+        err.status = resp.status;
+        throw err;
+      }
+      const meta = await resp.json();
+      const rawStr = meta && meta.content ? decodeUtf8Base64(meta.content) : "{}";
+      const parsed = JSON.parse(rawStr);
+      return { map: parsePositionsJson(parsed), sha: meta.sha || null };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function loadPositions(force = false) {
+    const { ghToken, ghRepo } = state.settings;
+    if (!ghToken || !ghRepo) {
+      state.positions = { map: {}, sha: null, ts: 0, sig: "", status: "off", error: "" };
+      return;
+    }
+    const sig = `${ghRepo}|${ghToken}`;
+    const fresh = !force && state.positions.sig === sig && Date.now() - state.positions.ts < POSITIONS_TTL_MS;
+    if (fresh) return;
+    try {
+      const res = await fetchPositionsRemote();
+      state.positions = { map: res.map, sha: res.sha, ts: Date.now(), sig, status: "ok", error: "" };
+    } catch (err) {
+      const reason = err && err.name === "AbortError" ? "逾時" : (err && err.message) || "未知錯誤";
+      state.positions = { ...state.positions, ts: Date.now(), sig, status: "error", error: reason };
+    }
+  }
+
+  /** Write my_positions.json via GitHub Contents API with 409 conflict retry & [skip ci]. */
+  async function mutatePositionsCloud(mutator) {
+    const { ghToken, ghRepo } = state.settings;
+    if (!ghToken || !ghRepo) {
+      throw new Error("請先於 ⚙ 設定填入 GitHub Token");
+    }
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const current = await fetchPositionsRemote();
+      const nextMap = { ...current.map };
+      mutator(nextMap);
+      const payloadObj = {
+        updated_at: new Date().toISOString(),
+        positions: nextMap,
+      };
+      const body = {
+        message: "chore: update my_positions.json [skip ci]",
+        content: encodeUtf8Base64(JSON.stringify(payloadObj, null, 2) + "\n"),
+      };
+      if (current.sha) body.sha = current.sha;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      let resp;
+      try {
+        resp = await fetch(`https://api.github.com/repos/${ghRepo}/contents/${POSITIONS_PATH}`, {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${ghToken}`,
+            Accept: "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (resp.status === 409 && attempt === 1) {
+        continue;
+      }
+      if (resp.status === 403) {
+        throw new Error("權限不足 (HTTP 403)：請到 GitHub 將此 Token 的 Contents 權限改為 Read and write");
+      }
+      if (!resp.ok) {
+        throw new Error(`雲端儲存失敗 (HTTP ${resp.status})`);
+      }
+      const saved = await resp.json();
+      state.positions = {
+        map: nextMap,
+        sha: saved && saved.content ? saved.content.sha : null,
+        ts: Date.now(),
+        sig: `${ghRepo}|${ghToken}`,
+        status: "ok",
+        error: "",
+      };
+      return;
+    }
+    throw new Error("同步衝突 (HTTP 409)，請稍後再試");
+  }
+
   async function refreshQuotes() {
     if (state.isFetching) return;
     if (!state.settings.apiKey || !state.settings.secretKey) {
@@ -702,8 +1082,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         assets = Array.isArray(detail.assets) ? detail.assets : [];
       }
 
-      const symbols = assets.map((a) => String(a.symbol || "").toUpperCase()).filter(Boolean);
-      const querySymbols = Array.from(new Set([...symbols, ...INDEX_SYMBOLS]));
+      await Promise.all([loadLevels(), loadPositions()]);
+      const posSymbols = Object.keys(state.positions.map || {});
+      const vcpSymbols = assets.map((a) => String(a.symbol || "").toUpperCase()).filter(Boolean);
+      const allStockSymbols = Array.from(new Set([...vcpSymbols, ...posSymbols]));
+      const querySymbols = Array.from(new Set([...allStockSymbols, ...INDEX_SYMBOLS]));
 
       let snapshots = {};
       if (querySymbols.length > 0) {
@@ -712,13 +1095,18 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
 
       updateIndexBar(snapshots || {});
-      const barsMap = symbols.length > 0 ? await loadAvgVolumes(symbols) : {};
-      await loadLevels();
+      const barsMap = allStockSymbols.length > 0 ? await loadAvgVolumes(allStockSymbols) : {};
       const levelsStale = isLevelsStale(state.levels.updatedAt);
       const nowDate = new Date();
-      state.rows = assets.map((a) => {
-        const sym = String(a.symbol || "").toUpperCase();
-        const row = computeRowMetrics(a, snapshots ? snapshots[sym] : null);
+      const assetBySym = {};
+      for (const a of assets) {
+        const s = String(a.symbol || "").toUpperCase();
+        if (s) assetBySym[s] = a;
+      }
+
+      function buildRow(assetObj) {
+        const sym = String(assetObj.symbol || "").toUpperCase();
+        const row = computeRowMetrics(assetObj, snapshots ? snapshots[sym] : null);
         const excludeDate = row.dailyBarT ? String(row.dailyBarT).slice(0, 10) : "";
         row.avgVolume = avgVolumeFromBars(barsMap[sym], excludeDate);
         row.volRatio = computeVolRatio(
@@ -728,6 +1116,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         );
         row.levels = state.levels.map[normalizeLevelSymbol(sym)] || null;
         row.levelsStale = levelsStale;
+        return row;
+      }
+
+      state.rows = assets.map(buildRow);
+      state.posRows = posSymbols.map((sym) => {
+        const assetObj = assetBySym[sym] || { symbol: sym, name: sym };
+        const row = buildRow(assetObj);
+        row.pos = state.positions.map[sym];
+        row.pnl = computePositionPnl(row.price, row.pos);
         return row;
       });
 
@@ -793,11 +1190,157 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     els.settingsModal.classList.add("hidden");
   }
 
+  function showPosErr(msg) {
+    if (!msg) {
+      els.posModalErr.textContent = "";
+      els.posModalErr.classList.add("hidden");
+    } else {
+      els.posModalErr.textContent = msg;
+      els.posModalErr.classList.remove("hidden");
+    }
+  }
+
+  function openPosModal(symbol) {
+    showPosErr("");
+    const sym = normalizeLevelSymbol(symbol || "");
+    const existing = sym ? state.positions.map[sym] : null;
+    const row = state.rows.find((r) => normalizeLevelSymbol(r.symbol) === sym)
+      || state.posRows.find((r) => normalizeLevelSymbol(r.symbol) === sym);
+    const lv = sym ? state.levels.map[sym] : null;
+
+    els.posSymbol.value = sym;
+    els.posSymbol.readOnly = Boolean(existing);
+    if (existing) {
+      els.posModalTitle.textContent = `編輯持倉 · ${sym}`;
+      els.posShares.value = String(existing.shares);
+      els.posAvgCost.value = String(existing.avg_cost);
+      els.posStop.value = existing.stop_price !== null ? String(existing.stop_price) : "";
+      els.posTarget2r.value = existing.target_2r !== null ? String(existing.target_2r) : "";
+      els.posTarget3r.value = existing.target_3r !== null ? String(existing.target_3r) : "";
+      els.posNote.value = existing.note || "";
+      els.deletePosBtn.classList.remove("hidden");
+    } else {
+      els.posModalTitle.textContent = sym ? `記錄買入 · ${sym}` : "手動新增持倉";
+      els.posShares.value = "";
+      const defaultCost = row && row.price ? round2(row.price) : (lv && lv.a ? lv.a : (lv && lv.b ? lv.b : ""));
+      const defaultStop = lv && lv.stop !== null ? lv.stop : "";
+      els.posAvgCost.value = defaultCost !== "" ? String(defaultCost) : "";
+      els.posStop.value = defaultStop !== "" ? String(defaultStop) : "";
+      const t = computeDefaultTargets(defaultCost, defaultStop);
+      els.posTarget2r.value = t.target2r !== null ? String(t.target2r) : "";
+      els.posTarget3r.value = t.target3r !== null ? String(t.target3r) : "";
+      els.posNote.value = "";
+      els.deletePosBtn.classList.add("hidden");
+    }
+    els.posModal.classList.remove("hidden");
+  }
+
+  function closePosModal() {
+    els.posModal.classList.add("hidden");
+  }
+
   function init() {
     state.settings = loadSettings();
     applyThemeAndHeader();
 
-    els.refreshBtn.addEventListener("click", refreshQuotes);
+    els.refreshBtn.addEventListener("click", () => {
+      state.positions.ts = 0;
+      refreshQuotes();
+    });
+    els.tabVcpBtn.addEventListener("click", () => {
+      state.activeTab = "vcp";
+      renderList();
+    });
+    els.tabPosBtn.addEventListener("click", () => {
+      state.activeTab = "positions";
+      renderList();
+    });
+    els.listContainer.addEventListener("click", (e) => {
+      const actionBtn = e.target.closest("[data-action-pos]");
+      if (actionBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        openPosModal(actionBtn.getAttribute("data-action-pos"));
+        return;
+      }
+      if (e.target.closest("#addPosManualBtn")) {
+        e.preventDefault();
+        openPosModal("");
+      }
+    });
+    els.closePosModalBtn.addEventListener("click", closePosModal);
+    els.posModal.addEventListener("click", (e) => {
+      if (e.target === els.posModal) closePosModal();
+    });
+    const autoFillTargets = () => {
+      const t = computeDefaultTargets(els.posAvgCost.value, els.posStop.value);
+      if (t.target2r !== null) els.posTarget2r.value = String(t.target2r);
+      if (t.target3r !== null) els.posTarget3r.value = String(t.target3r);
+    };
+    els.posAvgCost.addEventListener("change", autoFillTargets);
+    els.posStop.addEventListener("change", autoFillTargets);
+
+    els.posForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showPosErr("");
+      const sym = normalizeLevelSymbol(els.posSymbol.value);
+      const shares = positiveNumOrNull(Number(els.posShares.value));
+      const avgCost = positiveNumOrNull(Number(els.posAvgCost.value));
+      if (!sym || shares === null || avgCost === null) {
+        showPosErr("請輸入有效股票代號、股數與買入均價");
+        return;
+      }
+      const stopPrice = positiveNumOrNull(Number(els.posStop.value));
+      const autoT = computeDefaultTargets(avgCost, stopPrice);
+      const t2 = positiveNumOrNull(Number(els.posTarget2r.value)) ?? autoT.target2r;
+      const t3 = positiveNumOrNull(Number(els.posTarget3r.value)) ?? autoT.target3r;
+      const note = els.posNote.value.trim().slice(0, 60);
+      const prev = state.positions.map[sym];
+      const entryDate = (prev && prev.entry_date) || etDateString(new Date());
+
+      els.savePosBtn.disabled = true;
+      els.savePosBtn.textContent = "儲存中…";
+      try {
+        await mutatePositionsCloud((map) => {
+          map[sym] = {
+            shares,
+            avg_cost: round2(avgCost),
+            stop_price: stopPrice !== null ? round2(stopPrice) : null,
+            target_2r: t2 !== null ? round2(t2) : null,
+            target_3r: t3 !== null ? round2(t3) : null,
+            entry_date: entryDate,
+            note,
+          };
+        });
+        closePosModal();
+        await refreshQuotes();
+      } catch (err) {
+        showPosErr(err.message || String(err));
+      } finally {
+        els.savePosBtn.disabled = false;
+        els.savePosBtn.textContent = "儲存至雲端";
+      }
+    });
+
+    els.deletePosBtn.addEventListener("click", async () => {
+      const sym = normalizeLevelSymbol(els.posSymbol.value);
+      if (!sym) return;
+      showPosErr("");
+      els.deletePosBtn.disabled = true;
+      els.deletePosBtn.textContent = "平倉中…";
+      try {
+        await mutatePositionsCloud((map) => {
+          delete map[sym];
+        });
+        closePosModal();
+        await refreshQuotes();
+      } catch (err) {
+        showPosErr(err.message || String(err));
+      } finally {
+        els.deletePosBtn.disabled = false;
+        els.deletePosBtn.textContent = "已賣出（平倉）";
+      }
+    });
     els.settingsBtn.addEventListener("click", openModal);
     els.closeModalBtn.addEventListener("click", closeModal);
     els.settingsModal.addEventListener("click", (e) => {
