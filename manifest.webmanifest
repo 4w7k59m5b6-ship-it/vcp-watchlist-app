@@ -1,0 +1,17 @@
+{
+  "name": "VCP 自選行情",
+  "short_name": "VCP",
+  "description": "即時監控 Alpaca VCP Watchlist 價格、升跌幅與成交量（純本機 Key，零後端）",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

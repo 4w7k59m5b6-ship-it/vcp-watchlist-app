@@ -1,0 +1,442 @@
+/* VCP Watchlist PWA - Client-side Alpaca IEX Quote Viewer */
+"use strict";
+
+const STORAGE_KEY = "vcp_alpaca_settings_v1";
+const DATA_BASE_URL = "https://data.alpaca.markets";
+const INDEX_SYMBOLS = ["DIA", "QQQ", "SPY"];
+const REQUEST_TIMEOUT_MS = 10000;
+
+const DEFAULT_SETTINGS = {
+  apiKey: "",
+  secretKey: "",
+  watchlistName: "VCP",
+  baseUrl: "https://paper-api.alpaca.markets",
+  refreshSec: 10,
+  colorMode: "cn", // "cn" = 紅升綠跌, "us" = 綠升紅跌
+};
+
+/**
+ * Pure helper functions (also exported for Node unit verification)
+ */
+function computeRowMetrics(asset, snapshot) {
+  const symbol = String(asset.symbol || "").toUpperCase();
+  const rawName = String(asset.name || symbol).trim();
+  const name = rawName.length > 26 ? rawName.slice(0, 26) + "…" : rawName;
+
+  if (!snapshot) {
+    return {
+      symbol,
+      name,
+      price: null,
+      prevClose: null,
+      changePct: null,
+      volume: null,
+    };
+  }
+
+  const tradePrice = snapshot.latestTrade && typeof snapshot.latestTrade.p === "number"
+    ? snapshot.latestTrade.p
+    : null;
+  const dailyClose = snapshot.dailyBar && typeof snapshot.dailyBar.c === "number"
+    ? snapshot.dailyBar.c
+    : null;
+  const prevClose = snapshot.prevDailyBar && typeof snapshot.prevDailyBar.c === "number"
+    ? snapshot.prevDailyBar.c
+    : null;
+
+  const price = tradePrice ?? dailyClose ?? prevClose;
+  const changePct =
+    price !== null && prevClose !== null && prevClose > 0
+      ? ((price - prevClose) / prevClose) * 100
+      : null;
+
+  const volume = snapshot.dailyBar && typeof snapshot.dailyBar.v === "number"
+    ? snapshot.dailyBar.v
+    : null;
+
+  return { symbol, name, price, prevClose, changePct, volume };
+}
+
+function formatPrice(val) {
+  if (val === null || val === undefined || Number.isNaN(val)) return "—";
+  return Number(val).toFixed(2);
+}
+
+function formatChangePct(val) {
+  if (val === null || val === undefined || Number.isNaN(val)) return "—";
+  const sign = val > 0 ? "+" : "";
+  return `${sign}${val.toFixed(2)}%`;
+}
+
+function formatVolume(val) {
+  if (val === null || val === undefined || Number.isNaN(val)) return "—";
+  if (val >= 1e8) return `${(val / 1e8).toFixed(2)}億`;
+  if (val >= 1e4) {
+    const wan = val / 1e4;
+    return wan >= 100 ? `${wan.toFixed(1)}萬` : `${wan.toFixed(2)}萬`;
+  }
+  return Math.round(val).toLocaleString("en-US");
+}
+
+function sortRows(rows, sortKey, sortDir) {
+  const dir = sortDir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    if (sortKey === "symbol") {
+      return a.symbol.localeCompare(b.symbol) * dir;
+    }
+    const va = a[sortKey];
+    const vb = b[sortKey];
+    if (va === null && vb === null) return a.symbol.localeCompare(b.symbol);
+    if (va === null) return 1;
+    if (vb === null) return -1;
+    if (va === vb) return a.symbol.localeCompare(b.symbol);
+    return (va - vb) * dir;
+  });
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// Export pure functions when running under Node.js for automated verification
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    computeRowMetrics,
+    formatPrice,
+    formatChangePct,
+    formatVolume,
+    sortRows,
+    escapeHtml,
+  };
+}
+
+// Browser runtime
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  const state = {
+    settings: { ...DEFAULT_SETTINGS },
+    rows: [],
+    sortKey: "changePct",
+    sortDir: "desc",
+    timerId: null,
+    isFetching: false,
+  };
+
+  const els = {
+    watchlistTitle: document.getElementById("watchlistTitle"),
+    stockCountBadge: document.getElementById("stockCountBadge"),
+    statusText: document.getElementById("statusText"),
+    updatedAt: document.getElementById("updatedAt"),
+    listContainer: document.getElementById("listContainer"),
+    refreshBtn: document.getElementById("refreshBtn"),
+    settingsBtn: document.getElementById("settingsBtn"),
+    settingsModal: document.getElementById("settingsModal"),
+    closeModalBtn: document.getElementById("closeModalBtn"),
+    settingsForm: document.getElementById("settingsForm"),
+    inputApiKey: document.getElementById("inputApiKey"),
+    inputSecretKey: document.getElementById("inputSecretKey"),
+    toggleSecretBtn: document.getElementById("toggleSecretBtn"),
+    inputWatchlist: document.getElementById("inputWatchlist"),
+    inputRefreshSec: document.getElementById("inputRefreshSec"),
+    inputColorMode: document.getElementById("inputColorMode"),
+    inputBaseUrl: document.getElementById("inputBaseUrl"),
+    clearKeysBtn: document.getElementById("clearKeysBtn"),
+  };
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { ...DEFAULT_SETTINGS };
+      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    } catch {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  function saveSettings(next) {
+    state.settings = { ...DEFAULT_SETTINGS, ...next };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.settings));
+    applyThemeAndHeader();
+  }
+
+  function applyThemeAndHeader() {
+    document.body.dataset.colorMode = state.settings.colorMode || "cn";
+    els.watchlistTitle.textContent = state.settings.watchlistName || "VCP";
+  }
+
+  function setStatus(msg, isError = false) {
+    els.statusText.textContent = msg;
+    els.statusText.classList.toggle("error", isError);
+  }
+
+  async function alpacaFetch(url) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: {
+          "APCA-API-KEY-ID": state.settings.apiKey,
+          "APCA-API-SECRET-KEY": state.settings.secretKey,
+        },
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => "");
+        const err = new Error(`HTTP ${resp.status}${errText ? ": " + errText.slice(0, 80) : ""}`);
+        err.status = resp.status;
+        throw err;
+      }
+      return await resp.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function updateIndexBar(snapshots) {
+    for (const sym of INDEX_SYMBOLS) {
+      const el = document.getElementById(`idx-${sym}`);
+      if (!el) continue;
+      const m = computeRowMetrics({ symbol: sym, name: sym }, snapshots[sym]);
+      el.textContent = formatChangePct(m.changePct);
+      el.className = "market-val " + (m.changePct > 0 ? "up" : m.changePct < 0 ? "down" : "flat");
+    }
+  }
+
+  function renderSortArrows() {
+    document.querySelectorAll(".sort-btn").forEach((btn) => {
+      const key = btn.dataset.sort;
+      const active = key === state.sortKey;
+      btn.classList.toggle("active", active);
+      const arrowEl = btn.querySelector(".sort-arrow");
+      if (!arrowEl) return;
+      if (active) {
+        arrowEl.textContent = state.sortDir === "desc" ? "↓" : "↑";
+      } else {
+        arrowEl.textContent = key === "symbol" ? "" : "↕";
+      }
+    });
+  }
+
+  function renderList() {
+    renderSortArrows();
+    els.stockCountBadge.textContent = String(state.rows.length);
+
+    if (!state.settings.apiKey || !state.settings.secretKey) {
+      els.listContainer.innerHTML = `
+        <div class="empty-state">
+          <h3>尚未設定 Alpaca API Key</h3>
+          <p>請先輸入你嘅免費 Alpaca Paper API Key。<br/>Key 只會儲存在你部手機瀏覽器本機，安全唔會外洩。</p>
+          <button id="openSetupInline" class="btn-primary" style="max-width:200px;margin:0 auto;">立即設定 Key</button>
+        </div>
+      `;
+      const btn = document.getElementById("openSetupInline");
+      if (btn) btn.addEventListener("click", openModal);
+      return;
+    }
+
+    if (state.rows.length === 0) {
+      els.listContainer.innerHTML = `
+        <div class="empty-state">
+          <h3>${escapeHtml(state.settings.watchlistName)} 暫時未有股票</h3>
+          <p>今日未有符合 AI ≥ 8.0 分嘅 VCP 標的，或者等待下一次 <code>vcp_auto_bot</code> 排程自動更新。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const sorted = sortRows(state.rows, state.sortKey, state.sortDir);
+    els.listContainer.innerHTML = sorted
+      .map((row) => {
+        const cls = row.changePct > 0 ? "up" : row.changePct < 0 ? "down" : "flat";
+        const tvUrl = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(row.symbol)}`;
+        return `
+          <a class="stock-row" href="${tvUrl}" target="_blank" rel="noopener noreferrer">
+            <div class="cell-name">
+              <div class="company-name">${escapeHtml(row.name)}</div>
+              <div class="ticker-sub">
+                <span class="us-badge">US</span>
+                <span class="ticker-code">${escapeHtml(row.symbol)}</span>
+              </div>
+            </div>
+            <div class="cell-num">${formatPrice(row.price)}</div>
+            <div class="cell-num ${cls}">${formatChangePct(row.changePct)}</div>
+            <div class="cell-num cell-vol">${formatVolume(row.volume)}</div>
+          </a>
+        `;
+      })
+      .join("");
+  }
+
+  async function refreshQuotes() {
+    if (state.isFetching) return;
+    if (!state.settings.apiKey || !state.settings.secretKey) {
+      setStatus("請點擊右上角 ⚙ 設定 Alpaca Key");
+      renderList();
+      return;
+    }
+
+    state.isFetching = true;
+    els.refreshBtn.classList.add("spinning");
+    try {
+      const base = (state.settings.baseUrl || DEFAULT_SETTINGS.baseUrl).replace(/\/+$/, "");
+      const watchlists = await alpacaFetch(`${base}/v2/watchlists`);
+      const targetName = (state.settings.watchlistName || "VCP").trim();
+      const matched = Array.isArray(watchlists)
+        ? watchlists.find((w) => String(w.name || "").trim() === targetName)
+        : null;
+
+      let assets = [];
+      if (matched && matched.id) {
+        const detail = await alpacaFetch(`${base}/v2/watchlists/${matched.id}`);
+        assets = Array.isArray(detail.assets) ? detail.assets : [];
+      }
+
+      const symbols = assets.map((a) => String(a.symbol || "").toUpperCase()).filter(Boolean);
+      const querySymbols = Array.from(new Set([...symbols, ...INDEX_SYMBOLS]));
+
+      let snapshots = {};
+      if (querySymbols.length > 0) {
+        const qs = encodeURIComponent(querySymbols.join(","));
+        snapshots = await alpacaFetch(`${DATA_BASE_URL}/v2/stocks/snapshots?symbols=${qs}&feed=iex`);
+      }
+
+      updateIndexBar(snapshots || {});
+      state.rows = assets.map((a) => {
+        const sym = String(a.symbol || "").toUpperCase();
+        return computeRowMetrics(a, snapshots ? snapshots[sym] : null);
+      });
+
+      const nowStr = new Date().toLocaleTimeString("zh-HK", { hour12: false });
+      els.updatedAt.textContent = `IEX ${nowStr}`;
+      if (!matched) {
+        setStatus(`未搵到名為「${targetName}」嘅 Watchlist`, true);
+      } else {
+        setStatus(`已同步 Alpaca · ${state.settings.refreshSec > 0 ? `每 ${state.settings.refreshSec} 秒自動更新` : "手動模式"}`);
+      }
+      renderList();
+    } catch (err) {
+      if (err && (err.status === 401 || err.status === 403)) {
+        stopPolling();
+        setStatus("API Key 無效或權限不足 (401/403)，請重新設定", true);
+        openModal();
+      } else if (err && err.name === "AbortError") {
+        setStatus("連線逾時，請稍後重試", true);
+      } else {
+        setStatus(`更新失敗：${err.message || err}`, true);
+      }
+    } finally {
+      state.isFetching = false;
+      els.refreshBtn.classList.remove("spinning");
+    }
+  }
+
+  function stopPolling() {
+    if (state.timerId !== null) {
+      clearInterval(state.timerId);
+      state.timerId = null;
+    }
+  }
+
+  function startPolling() {
+    stopPolling();
+    const sec = Number(state.settings.refreshSec || 0);
+    if (sec > 0 && state.settings.apiKey && state.settings.secretKey && !document.hidden) {
+      state.timerId = setInterval(refreshQuotes, sec * 1000);
+    }
+  }
+
+  function openModal() {
+    els.inputApiKey.value = state.settings.apiKey || "";
+    els.inputSecretKey.value = state.settings.secretKey || "";
+    els.inputWatchlist.value = state.settings.watchlistName || "VCP";
+    els.inputRefreshSec.value = String(state.settings.refreshSec ?? 10);
+    els.inputColorMode.value = state.settings.colorMode || "cn";
+    els.inputBaseUrl.value = state.settings.baseUrl || DEFAULT_SETTINGS.baseUrl;
+    els.settingsModal.classList.remove("hidden");
+  }
+
+  function closeModal() {
+    els.settingsModal.classList.add("hidden");
+  }
+
+  function init() {
+    state.settings = loadSettings();
+    applyThemeAndHeader();
+
+    els.refreshBtn.addEventListener("click", refreshQuotes);
+    els.settingsBtn.addEventListener("click", openModal);
+    els.closeModalBtn.addEventListener("click", closeModal);
+    els.settingsModal.addEventListener("click", (e) => {
+      if (e.target === els.settingsModal) closeModal();
+    });
+
+    els.toggleSecretBtn.addEventListener("click", () => {
+      const isPwd = els.inputSecretKey.type === "password";
+      els.inputSecretKey.type = isPwd ? "text" : "password";
+      els.toggleSecretBtn.textContent = isPwd ? "隱藏" : "顯示";
+    });
+
+    els.clearKeysBtn.addEventListener("click", () => {
+      localStorage.removeItem(STORAGE_KEY);
+      state.settings = { ...DEFAULT_SETTINGS };
+      state.rows = [];
+      stopPolling();
+      applyThemeAndHeader();
+      renderList();
+      setStatus("已清除本機 Key");
+      closeModal();
+    });
+
+    els.settingsForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      saveSettings({
+        apiKey: els.inputApiKey.value.trim(),
+        secretKey: els.inputSecretKey.value.trim(),
+        watchlistName: els.inputWatchlist.value.trim() || "VCP",
+        refreshSec: Number(els.inputRefreshSec.value),
+        colorMode: els.inputColorMode.value,
+        baseUrl: els.inputBaseUrl.value,
+      });
+      closeModal();
+      refreshQuotes();
+      startPolling();
+    });
+
+    document.querySelectorAll(".sort-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.sort;
+        if (state.sortKey === key) {
+          state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
+        } else {
+          state.sortKey = key;
+          state.sortDir = key === "symbol" ? "asc" : "desc";
+        }
+        renderList();
+      });
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        refreshQuotes();
+        startPolling();
+      }
+    });
+
+    if (!state.settings.apiKey || !state.settings.secretKey) {
+      renderList();
+      openModal();
+    } else {
+      refreshQuotes();
+      startPolling();
+    }
+  }
+
+  init();
+}

@@ -1,0 +1,19 @@
+# VCP Watchlist App (`vcp-watchlist-app`)
+
+免費、零後端嘅手機版美股 VCP 自選行情 PWA，直接讀取 `vcp_auto_bot` 每日同步至 **Alpaca `VCP` Watchlist** 嘅股票名單，並以免費 Alpaca IEX 快照實時顯示**價格、升跌幅（預設紅升綠跌）、成交量**及美股三大指數 ETF（DIA / QQQ / SPY）。
+
+## 安全設計（方案 A）
+- 原始碼**完全不包含**任何 API Key 或個人股票清單，可安全放於 Public Repo 開啟免費 **GitHub Pages**。
+- 首次打開網頁時填入你嘅 Alpaca Paper `Key ID` 與 `Secret Key`，金鑰只會儲存在你手機瀏覽器本機（`localStorage`），不會上傳至任何第三方伺服器。
+
+## 開啟 GitHub Pages 步驟
+1. 在 GitHub 建立新 Public Repo `vcp-watchlist-app` 並 push 本專案檔案。
+2. 進入 Repo **Settings → Pages → Build and deployment**：
+   - **Source**：選擇 `Deploy from a branch`
+   - **Branch**：選擇 `main` / `/ (root)`，按 **Save**。
+3. 等待約 1 分鐘即可取得免費手機網址：`https://<你的GitHub帳號>.github.io/vcp-watchlist-app/`。
+
+## 手機「加入主畫面」當 App 用
+- **iPhone (Safari)**：打開網址 → 底部「分享」按鈕 → **加入主畫面**。
+- **Android (Chrome)**：打開網址 → 右上角選單 → **加到主畫面 / 安裝應用程式**。
+- 首次開啟點擊右上角 ⚙ 輸入 Alpaca Paper Key ID 與 Secret Key，日後即會每日自動同步 `VCP` 名單。

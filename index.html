@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="VCP Watchlist" />
+  <title>VCP 自選行情</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-color-mode="cn">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="refreshBtn" class="icon-btn" type="button" aria-label="手動刷新" title="手動刷新">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <polyline points="21 3 21 9 15 9" />
+        </svg>
+      </button>
+    </div>
+    <div class="topbar-title">
+      <span id="watchlistTitle" class="tab-active">VCP</span>
+      <span id="stockCountBadge" class="count-badge">0</span>
+    </div>
+    <div class="topbar-right">
+      <button id="settingsBtn" class="icon-btn" type="button" aria-label="設定" title="設定">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="status-strip">
+    <span id="statusText" class="status-text">準備中…</span>
+    <span id="updatedAt" class="updated-at">—</span>
+  </div>
+
+  <div class="table-header" role="row">
+    <button class="col-name sort-btn" data-sort="symbol" type="button">
+      名稱 <span class="sort-arrow" data-arrow="symbol"></span>
+    </button>
+    <button class="col-price sort-btn" data-sort="price" type="button">
+      價格 <span class="sort-arrow" data-arrow="price">↕</span>
+    </button>
+    <button class="col-change sort-btn" data-sort="changePct" type="button">
+      升跌幅 <span class="sort-arrow" data-arrow="changePct">↕</span>
+    </button>
+    <button class="col-vol sort-btn" data-sort="volume" type="button">
+      成交量 <span class="sort-arrow" data-arrow="volume">↕</span>
+    </button>
+  </div>
+
+  <main id="listContainer" class="stock-list" aria-live="polite"></main>
+
+  <footer class="market-bar" aria-label="美股大盤指數 ETF">
+    <div class="market-item">
+      <span class="market-label">道瓊斯</span>
+      <span id="idx-DIA" class="market-val flat">—</span>
+    </div>
+    <div class="market-item">
+      <span class="market-label">納斯達克</span>
+      <span id="idx-QQQ" class="market-val flat">—</span>
+    </div>
+    <div class="market-item">
+      <span class="market-label">標普500</span>
+      <span id="idx-SPY" class="market-val flat">—</span>
+    </div>
+  </footer>
+
+  <!-- 設定 / API Key 彈窗（僅儲存在本機瀏覽器 localStorage） -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="modalTitle">Alpaca 本機設定</h2>
+        <button id="closeModalBtn" class="icon-btn" type="button" aria-label="關閉">✕</button>
+      </div>
+      <p class="modal-note">
+        🔒 API Key 只會儲存在你部手機瀏覽器本機（<code>localStorage</code>），唔會上傳至任何第三方伺服器。
+      </p>
+      <form id="settingsForm" class="settings-form">
+        <label class="field">
+          <span>Alpaca Key ID</span>
+          <input id="inputApiKey" type="text" autocomplete="off" spellcheck="false" placeholder="例如 PK..." required />
+        </label>
+        <label class="field">
+          <span>Alpaca Secret Key</span>
+          <div class="secret-wrap">
+            <input id="inputSecretKey" type="password" autocomplete="off" spellcheck="false" placeholder="貼上 Secret Key" required />
+            <button id="toggleSecretBtn" type="button" class="text-btn">顯示</button>
+          </div>
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>Watchlist 名稱</span>
+            <input id="inputWatchlist" type="text" value="VCP" required />
+          </label>
+          <label class="field">
+            <span>自動刷新</span>
+            <select id="inputRefreshSec">
+              <option value="5">每 5 秒</option>
+              <option value="10" selected>每 10 秒</option>
+              <option value="30">每 30 秒</option>
+              <option value="0">手動刷新</option>
+            </select>
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span>升跌配色</span>
+            <select id="inputColorMode">
+              <option value="cn" selected>紅升綠跌</option>
+              <option value="us">綠升紅跌</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>API 環境</span>
+            <select id="inputBaseUrl">
+              <option value="https://paper-api.alpaca.markets" selected>Paper (免費)</option>
+              <option value="https://api.alpaca.markets">Live</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button id="clearKeysBtn" type="button" class="btn-danger">清除本機 Key</button>
+          <button type="submit" class="btn-primary">儲存並載入</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
