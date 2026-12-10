@@ -697,8 +697,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const actionBtn = state.settings.ghToken
           ? `<button class="row-action-btn" type="button" data-action-pos="${escapeHtml(row.symbol)}">${pos ? "✎ 持倉" : "＋ 買入"}</button>`
           : "";
-        const footerHtml = heldBadge || actionBtn
-          ? `<div class="row-footer"><div class="row-badges">${heldBadge}</div>${actionBtn}</div>`
+        const subLeft = `${levelsHtml}${sizingHtml}${heldBadge ? `<div class="row-badges" style="margin-top:4px;">${heldBadge}</div>` : ""}`;
+        const subRowHtml = subLeft || actionBtn
+          ? `<div class="vcp-subrow"><div class="vcp-sub-left">${subLeft}</div>${actionBtn}</div>`
           : "";
         return `
           <a class="${rowCls}" href="${tvUrl}" target="_blank" rel="noopener noreferrer">
@@ -712,7 +713,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             <div class="cell-num">${formatPrice(row.price)}${trigHtml}</div>
             <div class="cell-num ${cls}">${formatChangePct(row.changePct)}</div>
             <div class="cell-num cell-vol">${formatVolume(row.volume)}<div class="vol-ratio${row.volRatio !== null && row.volRatio >= 1.5 ? " hot" : ""}">${formatRatio(row.volRatio)}</div></div>
-            ${levelsHtml}${sizingHtml}${footerHtml}
+            ${subRowHtml}
           </a>
         `;
       })

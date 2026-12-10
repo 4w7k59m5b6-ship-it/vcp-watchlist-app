@@ -369,7 +369,26 @@ body {
   color: #92400e;
 }
 
+.vcp-subrow {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vcp-sub-left {
+  min-width: 0;
+  flex: 1;
+}
+
+.vcp-sub-left .levels-line {
+  margin-top: 0;
+}
+
 .row-action-btn {
+  flex-shrink: 0;
   background: var(--surface);
   border: 1px solid #d1d5db;
   border-radius: 6px;
