@@ -31,6 +31,9 @@ function computeRowMetrics(asset, snapshot) {
       prevClose: null,
       changePct: null,
       volume: null,
+      dailyBarT: null,
+      avgVolume: null,
+      volRatio: null,
     };
   }
 
@@ -54,7 +57,65 @@ function computeRowMetrics(asset, snapshot) {
     ? snapshot.dailyBar.v
     : null;
 
-  return { symbol, name, price, prevClose, changePct, volume };
+  const dailyBarT = snapshot.dailyBar && snapshot.dailyBar.t ? snapshot.dailyBar.t : null;
+  return { symbol, name, price, prevClose, changePct, volume, dailyBarT, avgVolume: null, volRatio: null };
+}
+
+/** ET calendar date (YYYY-MM-DD) for a given instant. */
+function etDateString(now) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+/**
+ * Fraction of the regular US session (09:30-16:00 ET) elapsed, used to scale the
+ * 30D average volume. Returns 1 when the latest daily bar is not today's live
+ * session (pre-market, after close, weekend, holiday) and null in the first 5 minutes.
+ */
+function getSessionFraction(dailyBarT, now = new Date()) {
+  if (!dailyBarT || String(dailyBarT).slice(0, 10) !== etDateString(now)) return 1;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "numeric",
+    minute: "numeric",
+    hour12: false,
+  }).formatToParts(now);
+  const pick = (t) => parseInt(parts.find((p) => p.type === t).value, 10);
+  const hour = pick("hour") % 24;
+  const mins = hour * 60 + pick("minute");
+  const OPEN = 570;
+  const CLOSE = 960;
+  if (mins < OPEN || mins >= CLOSE) return 1;
+  const elapsed = mins - OPEN;
+  if (elapsed < 5) return null;
+  return elapsed / (CLOSE - OPEN);
+}
+
+/** Mean daily volume of the last maxDays completed bars (excluding the live day). */
+function avgVolumeFromBars(bars, excludeDate, maxDays = 30, minDays = 5) {
+  if (!Array.isArray(bars)) return null;
+  const vols = bars
+    .filter((b) => b && typeof b.v === "number" && String(b.t).slice(0, 10) !== excludeDate)
+    .map((b) => b.v)
+    .slice(-maxDays);
+  if (vols.length < minDays) return null;
+  return vols.reduce((a, b) => a + b, 0) / vols.length;
+}
+
+/** Time-adjusted relative volume: today / (avg * sessionFraction). */
+function computeVolRatio(volume, avgVolume, fraction) {
+  if (volume === null || avgVolume === null || fraction === null) return null;
+  if (!(avgVolume > 0) || !(fraction > 0)) return null;
+  return volume / (avgVolume * fraction);
+}
+
+function formatRatio(val) {
+  if (val === null || val === undefined || Number.isNaN(val)) return "—";
+  return `${val.toFixed(1)}x`;
 }
 
 function formatPrice(val) {
@@ -112,6 +173,11 @@ if (typeof module !== "undefined" && module.exports) {
     formatVolume,
     sortRows,
     escapeHtml,
+    etDateString,
+    getSessionFraction,
+    avgVolumeFromBars,
+    computeVolRatio,
+    formatRatio,
   };
 }
 
@@ -124,6 +190,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     sortDir: "desc",
     timerId: null,
     isFetching: false,
+    barsCache: { key: "", map: {} },
   };
 
   const els = {
@@ -210,10 +277,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function renderSortArrows() {
     document.querySelectorAll(".sort-btn").forEach((btn) => {
       const key = btn.dataset.sort;
-      const active = key === state.sortKey;
+      const active =
+        key === state.sortKey || (key === "volume" && state.sortKey === "volRatio");
       btn.classList.toggle("active", active);
       const arrowEl = btn.querySelector(".sort-arrow");
       if (!arrowEl) return;
+      if (key === "volume") {
+        const lbl = document.getElementById("volLabel");
+        if (lbl) lbl.textContent = state.sortKey === "volRatio" ? "量比" : "成交量";
+      }
       if (active) {
         arrowEl.textContent = state.sortDir === "desc" ? "↓" : "↑";
       } else {
@@ -265,11 +337,32 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             </div>
             <div class="cell-num">${formatPrice(row.price)}</div>
             <div class="cell-num ${cls}">${formatChangePct(row.changePct)}</div>
-            <div class="cell-num cell-vol">${formatVolume(row.volume)}</div>
+            <div class="cell-num cell-vol">${formatVolume(row.volume)}<div class="vol-ratio${row.volRatio !== null && row.volRatio >= 1.5 ? " hot" : ""}">${formatRatio(row.volRatio)}</div></div>
           </a>
         `;
       })
       .join("");
+  }
+
+  /** 30D average IEX volume per symbol; cached per (ET date + symbol set). Failures degrade to no ratio. */
+  async function loadAvgVolumes(symbols) {
+    const key = `${etDateString(new Date())}|${[...symbols].sort().join(",")}`;
+    if (state.barsCache.key === key) return state.barsCache.map;
+    const map = {};
+    try {
+      const start = new Date(Date.now() - 70 * 86400000).toISOString();
+      const qs = encodeURIComponent(symbols.join(","));
+      const data = await alpacaFetch(
+        `${DATA_BASE_URL}/v2/stocks/bars?symbols=${qs}&timeframe=1Day&start=${encodeURIComponent(start)}&limit=10000&feed=iex`
+      );
+      for (const sym of symbols) {
+        map[sym] = (data && data.bars && data.bars[sym]) || [];
+      }
+      state.barsCache = { key, map };
+    } catch (err) {
+      if (err && (err.status === 401 || err.status === 403)) throw err;
+    }
+    return map;
   }
 
   async function refreshQuotes() {
@@ -306,9 +399,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
 
       updateIndexBar(snapshots || {});
+      const barsMap = symbols.length > 0 ? await loadAvgVolumes(symbols) : {};
+      const nowDate = new Date();
       state.rows = assets.map((a) => {
         const sym = String(a.symbol || "").toUpperCase();
-        return computeRowMetrics(a, snapshots ? snapshots[sym] : null);
+        const row = computeRowMetrics(a, snapshots ? snapshots[sym] : null);
+        const excludeDate = row.dailyBarT ? String(row.dailyBarT).slice(0, 10) : "";
+        row.avgVolume = avgVolumeFromBars(barsMap[sym], excludeDate);
+        row.volRatio = computeVolRatio(
+          row.volume,
+          row.avgVolume,
+          getSessionFraction(row.dailyBarT, nowDate)
+        );
+        return row;
       });
 
       const nowStr = new Date().toLocaleTimeString("zh-HK", { hour12: false });
@@ -410,7 +513,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     document.querySelectorAll(".sort-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const key = btn.dataset.sort;
-        if (state.sortKey === key) {
+        if (key === "volume") {
+          // Tap cycles: volume (desc) -> volume ratio (desc) -> volume (desc)
+          state.sortKey = state.sortKey === "volume" ? "volRatio" : "volume";
+          state.sortDir = "desc";
+        } else if (state.sortKey === key) {
           state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
         } else {
           state.sortKey = key;

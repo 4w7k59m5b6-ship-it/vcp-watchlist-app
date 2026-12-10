@@ -229,6 +229,18 @@ body {
   color: #374151;
 }
 
+.vol-ratio {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.vol-ratio.hot {
+  color: var(--up);
+  font-weight: 700;
+}
+
 .up { color: var(--up); }
 .down { color: var(--down); }
 .flat { color: var(--flat); }
