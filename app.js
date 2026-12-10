@@ -237,6 +237,29 @@ function formatTrigger(info) {
   return `${info.broken ? "已破" : "距"}${info.label} ${sign}${info.pct.toFixed(1)}%`;
 }
 
+/**
+ * Row breakout highlight tier:
+ * - "b": price >= B and volRatio >= 1.5 (takes priority over "a")
+ * - "a": price >= A and volRatio >= 1.5
+ * - "": no highlight (also suppressed when levels are stale or values missing)
+ */
+function getBreakoutTier(price, volRatio, levels, isStale = false) {
+  if (
+    isStale ||
+    !levels ||
+    typeof price !== "number" ||
+    Number.isNaN(price) ||
+    typeof volRatio !== "number" ||
+    Number.isNaN(volRatio) ||
+    volRatio < 1.5
+  ) {
+    return "";
+  }
+  if (typeof levels.b === "number" && price >= levels.b) return "b";
+  if (typeof levels.a === "number" && price >= levels.a) return "a";
+  return "";
+}
+
 // Export pure functions when running under Node.js for automated verification
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
@@ -258,6 +281,7 @@ if (typeof module !== "undefined" && module.exports) {
     formatLevelsLine,
     triggerInfo,
     formatTrigger,
+    getBreakoutTier,
   };
 }
 
@@ -417,8 +441,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const levelsHtml = levelsLine
           ? `<div class="levels-line${row.levelsStale ? " stale" : ""}">${escapeHtml(levelsLine)}</div>`
           : "";
+        const sigTier = getBreakoutTier(row.price, row.volRatio, row.levels, row.levelsStale);
+        const rowCls = sigTier ? `stock-row signal-${sigTier}` : "stock-row";
         return `
-          <a class="stock-row" href="${tvUrl}" target="_blank" rel="noopener noreferrer">
+          <a class="${rowCls}" href="${tvUrl}" target="_blank" rel="noopener noreferrer">
             <div class="cell-name">
               <div class="company-name">${escapeHtml(row.name)}</div>
               <div class="ticker-sub">
@@ -437,7 +463,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (sorted.some((r) => formatLevelsLine(r.levels))) {
       els.listContainer.insertAdjacentHTML(
         "beforeend",
-        '<div class="levels-legend">A＝初級突破買點　B＝前高突破買點　P＝Pivot 樞紐價　止損＝跌破即離場<br/>距 B：現價相對 B 價嘅百分比；已破 B：現價 ≥ B 價</div>'
+        '<div class="levels-legend">' +
+          'A＝初級突破買點　B＝前高突破買點　P＝Pivot 樞紐價　止損＝跌破即離場<br/>' +
+          '距 B：現價相對 B 價嘅百分比；已破 B：現價 ≥ B 價<br/>' +
+          '<span class="legend-swatch sw-a"></span>≥A + 1.5x量（初級放量）　' +
+          '<span class="legend-swatch sw-b"></span>≥B + 1.5x量（確認放量突破）' +
+        '</div>'
       );
     }
   }
