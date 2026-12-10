@@ -6,6 +6,16 @@
 - 原始碼**完全不包含**任何 API Key 或個人股票清單，可安全放於 Public Repo 開啟免費 **GitHub Pages**。
 - 首次打開網頁時填入你嘅 Alpaca Paper `Key ID` 與 `Secret Key`，金鑰只會儲存在你手機瀏覽器本機（`localStorage`），不會上傳至任何第三方伺服器。
 
+## Plan A / B / Pivot / 止損價位（可選）
+價位來自 Private repo `vcp_auto_bot` 嘅 `output/vcp_candidates.json`（每次排程跑完自動更新），網頁用你自己嘅唯讀 Token 直接讀取，Token 只存喺手機 `localStorage`。
+
+建立 Token：GitHub → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate：
+- **Repository access**：Only select repositories → 只揀 `vcp_auto_bot`
+- **Repository permissions**：`Contents` → **Read-only**（其餘全部 No access）
+- Expiration 最長一年，到期要重新貼一個新 Token
+
+然後喺 App ⚙ 設定貼入「GitHub 唯讀 Token」。每隻股會顯示 `A / B / 止損` 同現價距離 B 價嘅百分比（已破 B 會高亮）；價位資料超過 4 日未更新會轉灰並提示。
+
 ## 開啟 GitHub Pages 步驟
 1. 在 GitHub 建立新 Public Repo `vcp-watchlist-app` 並 push 本專案檔案。
 2. 進入 Repo **Settings → Pages → Build and deployment**：

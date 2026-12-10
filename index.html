@@ -127,6 +127,14 @@
             </select>
           </label>
         </div>
+        <label class="field">
+          <span>GitHub 唯讀 Token（讀取 A/B 價位，可留空）</span>
+          <input id="inputGhToken" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_..." />
+        </label>
+        <label class="field">
+          <span>價位來源 Repo</span>
+          <input id="inputGhRepo" type="text" autocomplete="off" spellcheck="false" value="4w7k59m5b6-ship-it/vcp_auto_bot" />
+        </label>
         <div class="modal-actions">
           <button id="clearKeysBtn" type="button" class="btn-danger">清除本機 Key</button>
           <button type="submit" class="btn-primary">儲存並載入</button>

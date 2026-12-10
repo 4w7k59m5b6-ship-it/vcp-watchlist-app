@@ -229,6 +229,26 @@ body {
   color: #374151;
 }
 
+.levels-line {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #374151;
+  font-variant-numeric: tabular-nums;
+}
+
+.levels-legend {
+  padding: 12px 14px 16px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.levels-line.stale {
+  opacity: 0.45;
+}
+
 .vol-ratio {
   margin-top: 2px;
   font-size: 11px;

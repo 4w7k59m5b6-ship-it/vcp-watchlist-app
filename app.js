@@ -5,6 +5,10 @@ const STORAGE_KEY = "vcp_alpaca_settings_v1";
 const DATA_BASE_URL = "https://data.alpaca.markets";
 const INDEX_SYMBOLS = ["DIA", "QQQ", "SPY"];
 const REQUEST_TIMEOUT_MS = 10000;
+const LEVELS_PATH = "output/vcp_candidates.json";
+const LEVELS_TTL_MS = 5 * 60 * 1000;
+const LEVELS_RETRY_MS = 60 * 1000;
+const LEVELS_STALE_DAYS = 4;
 
 const DEFAULT_SETTINGS = {
   apiKey: "",
@@ -13,6 +17,8 @@ const DEFAULT_SETTINGS = {
   baseUrl: "https://paper-api.alpaca.markets",
   refreshSec: 10,
   colorMode: "cn", // "cn" = 紅升綠跌, "us" = 綠升紅跌
+  ghToken: "", // read-only GitHub token for the private vcp_auto_bot repo (optional)
+  ghRepo: "4w7k59m5b6-ship-it/vcp_auto_bot",
 };
 
 /**
@@ -164,6 +170,73 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+function normalizeLevelSymbol(ticker) {
+  return String(ticker || "").trim().toUpperCase().replace(/-/g, ".");
+}
+
+function positiveNumOrNull(v) {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/** Build {SYMBOL: {a, b, pivot, stop}} from vcp_candidates.json (tier1 > tier2 > all_reviewed). */
+function parseLevels(json) {
+  const map = {};
+  if (!json || typeof json !== "object") return map;
+  for (const list of [json.tier1, json.tier2, json.all_reviewed]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const sym = normalizeLevelSymbol(item && item.ticker);
+      if (!sym || map[sym]) continue;
+      map[sym] = {
+        a: positiveNumOrNull(item.entry_a_price),
+        b: positiveNumOrNull(item.entry_b_price),
+        pivot: positiveNumOrNull(item.pivot_price),
+        stop: positiveNumOrNull(item.stop_price),
+      };
+    }
+  }
+  return map;
+}
+
+/** vcp_auto_bot writes updated_at as a naive HKT string: "YYYY-MM-DD HH:MM:SS". */
+function parseUpdatedAt(str) {
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})$/.exec(String(str || "").trim());
+  if (!m) return null;
+  const d = new Date(`${m[1]}T${m[2]}+08:00`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function isLevelsStale(updatedAt, now = new Date(), maxDays = LEVELS_STALE_DAYS) {
+  if (!(updatedAt instanceof Date)) return true;
+  return now.getTime() - updatedAt.getTime() > maxDays * 86400000;
+}
+
+function formatLevelsLine(levels) {
+  if (!levels) return "";
+  const parts = [];
+  if (levels.a !== null) parts.push(`A ${levels.a.toFixed(2)}`);
+  if (levels.b !== null) parts.push(`B ${levels.b.toFixed(2)}`);
+  if (levels.pivot !== null && levels.pivot !== levels.b) parts.push(`P ${levels.pivot.toFixed(2)}`);
+  if (levels.stop !== null) parts.push(`止損 ${levels.stop.toFixed(2)}`);
+  return parts.join(" · ");
+}
+
+/** Distance of the live price to the B trigger (falls back to pivot). */
+function triggerInfo(price, levels) {
+  if (price === null || price === undefined || !levels) return null;
+  const useB = levels.b !== null;
+  const ref = useB ? levels.b : levels.pivot;
+  if (ref === null || ref === undefined) return null;
+  const pct = ((price - ref) / ref) * 100;
+  return { label: useB ? "B" : "P", pct, broken: price >= ref };
+}
+
+function formatTrigger(info) {
+  if (!info) return "";
+  const sign = info.pct > 0 ? "+" : "";
+  return `${info.broken ? "已破" : "距"}${info.label} ${sign}${info.pct.toFixed(1)}%`;
+}
+
 // Export pure functions when running under Node.js for automated verification
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
@@ -178,6 +251,13 @@ if (typeof module !== "undefined" && module.exports) {
     avgVolumeFromBars,
     computeVolRatio,
     formatRatio,
+    normalizeLevelSymbol,
+    parseLevels,
+    parseUpdatedAt,
+    isLevelsStale,
+    formatLevelsLine,
+    triggerInfo,
+    formatTrigger,
   };
 }
 
@@ -191,6 +271,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     timerId: null,
     isFetching: false,
     barsCache: { key: "", map: {} },
+    levels: { map: {}, updatedAt: null, ts: 0, sig: "", status: "off", error: "" },
   };
 
   const els = {
@@ -212,6 +293,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     inputColorMode: document.getElementById("inputColorMode"),
     inputBaseUrl: document.getElementById("inputBaseUrl"),
     clearKeysBtn: document.getElementById("clearKeysBtn"),
+    inputGhToken: document.getElementById("inputGhToken"),
+    inputGhRepo: document.getElementById("inputGhRepo"),
   };
 
   function loadSettings() {
@@ -326,6 +409,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       .map((row) => {
         const cls = row.changePct > 0 ? "up" : row.changePct < 0 ? "down" : "flat";
         const tvUrl = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(row.symbol)}`;
+        const trig = triggerInfo(row.price, row.levels);
+        const trigHtml = trig
+          ? `<div class="vol-ratio${trig.broken ? " hot" : ""}">${formatTrigger(trig)}</div>`
+          : "";
+        const levelsLine = formatLevelsLine(row.levels);
+        const levelsHtml = levelsLine
+          ? `<div class="levels-line${row.levelsStale ? " stale" : ""}">${escapeHtml(levelsLine)}</div>`
+          : "";
         return `
           <a class="stock-row" href="${tvUrl}" target="_blank" rel="noopener noreferrer">
             <div class="cell-name">
@@ -335,13 +426,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
                 <span class="ticker-code">${escapeHtml(row.symbol)}</span>
               </div>
             </div>
-            <div class="cell-num">${formatPrice(row.price)}</div>
+            <div class="cell-num">${formatPrice(row.price)}${trigHtml}</div>
             <div class="cell-num ${cls}">${formatChangePct(row.changePct)}</div>
             <div class="cell-num cell-vol">${formatVolume(row.volume)}<div class="vol-ratio${row.volRatio !== null && row.volRatio >= 1.5 ? " hot" : ""}">${formatRatio(row.volRatio)}</div></div>
+            ${levelsHtml}
           </a>
         `;
       })
       .join("");
+    if (sorted.some((r) => formatLevelsLine(r.levels))) {
+      els.listContainer.insertAdjacentHTML(
+        "beforeend",
+        '<div class="levels-legend">A＝初級突破買點　B＝前高突破買點　P＝Pivot 樞紐價　止損＝跌破即離場<br/>距 B：現價相對 B 價嘅百分比；已破 B：現價 ≥ B 價</div>'
+      );
+    }
   }
 
   /** 30D average IEX volume per symbol; cached per (ET date + symbol set). Failures degrade to no ratio. */
@@ -363,6 +461,66 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (err && (err.status === 401 || err.status === 403)) throw err;
     }
     return map;
+  }
+
+  /** Read A/B/pivot/stop levels from the private vcp_auto_bot repo. Never throws; degrades to no levels. */
+  async function loadLevels() {
+    const { ghToken, ghRepo } = state.settings;
+    if (!ghToken || !ghRepo) {
+      state.levels = { map: {}, updatedAt: null, ts: 0, sig: "", status: "off", error: "" };
+      return;
+    }
+    const sig = `${ghRepo}|${ghToken}`;
+    const fresh =
+      state.levels.sig === sig &&
+      Date.now() - state.levels.ts < (state.levels.status === "error" ? LEVELS_RETRY_MS : LEVELS_TTL_MS);
+    if (fresh) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const resp = await fetch(`https://api.github.com/repos/${ghRepo}/contents/${LEVELS_PATH}`, {
+        headers: {
+          Authorization: `Bearer ${ghToken}`,
+          Accept: "application/vnd.github.raw+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        const err = new Error(`HTTP ${resp.status}`);
+        err.status = resp.status;
+        throw err;
+      }
+      const json = await resp.json();
+      if (!json || typeof json !== "object" || Array.isArray(json)) {
+        throw new Error("格式錯誤");
+      }
+      state.levels = {
+        map: parseLevels(json),
+        updatedAt: parseUpdatedAt(json.updated_at),
+        ts: Date.now(),
+        sig,
+        status: "ok",
+        error: "",
+      };
+    } catch (err) {
+      const reason = err && err.name === "AbortError" ? "逢時" : (err && err.message) || "未知錯誤";
+      // Fallback: levels unavailable -> hide them (rows keep price/volume), retry soon.
+      state.levels = { map: {}, updatedAt: null, ts: Date.now(), sig, status: "error", error: reason };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function levelsStatusSuffix() {
+    const lv = state.levels;
+    if (lv.status === "off") return { text: "", isError: false };
+    if (lv.status === "error") return { text: " · 價位暫無", isError: false };
+    const d = lv.updatedAt;
+    const label = d ? `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : "未知日期";
+    if (isLevelsStale(d)) return { text: ` · ⚠ 價位資料過舊 (${label})`, isError: true };
+    return { text: ` · 價位 ${label}`, isError: false };
   }
 
   async function refreshQuotes() {
@@ -400,6 +558,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
       updateIndexBar(snapshots || {});
       const barsMap = symbols.length > 0 ? await loadAvgVolumes(symbols) : {};
+      await loadLevels();
+      const levelsStale = isLevelsStale(state.levels.updatedAt);
       const nowDate = new Date();
       state.rows = assets.map((a) => {
         const sym = String(a.symbol || "").toUpperCase();
@@ -411,6 +571,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           row.avgVolume,
           getSessionFraction(row.dailyBarT, nowDate)
         );
+        row.levels = state.levels.map[normalizeLevelSymbol(sym)] || null;
+        row.levelsStale = levelsStale;
         return row;
       });
 
@@ -419,7 +581,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (!matched) {
         setStatus(`未搵到名為「${targetName}」嘅 Watchlist`, true);
       } else {
-        setStatus(`已同步 Alpaca · ${state.settings.refreshSec > 0 ? `每 ${state.settings.refreshSec} 秒自動更新` : "手動模式"}`);
+        const sfx = levelsStatusSuffix();
+        setStatus(
+          `已同步 Alpaca · ${state.settings.refreshSec > 0 ? `每 ${state.settings.refreshSec} 秒` : "手動"}${sfx.text}`,
+          sfx.isError
+        );
       }
       renderList();
     } catch (err) {
@@ -460,6 +626,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     els.inputRefreshSec.value = String(state.settings.refreshSec ?? 10);
     els.inputColorMode.value = state.settings.colorMode || "cn";
     els.inputBaseUrl.value = state.settings.baseUrl || DEFAULT_SETTINGS.baseUrl;
+    els.inputGhToken.value = state.settings.ghToken || "";
+    els.inputGhRepo.value = state.settings.ghRepo || DEFAULT_SETTINGS.ghRepo;
     els.settingsModal.classList.remove("hidden");
   }
 
@@ -504,6 +672,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         refreshSec: Number(els.inputRefreshSec.value),
         colorMode: els.inputColorMode.value,
         baseUrl: els.inputBaseUrl.value,
+        ghToken: els.inputGhToken.value.trim(),
+        ghRepo: els.inputGhRepo.value.trim() || DEFAULT_SETTINGS.ghRepo,
       });
       closeModal();
       refreshQuotes();
