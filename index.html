@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" href="icon.svg" />
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="stylesheet" href="styles.css?v=5" />
 </head>
 <body data-color-mode="cn">
   <header class="topbar">
@@ -135,6 +135,20 @@
           <span>價位來源 Repo</span>
           <input id="inputGhRepo" type="text" autocomplete="off" spellcheck="false" value="4w7k59m5b6-ship-it/vcp_auto_bot" />
         </label>
+        <div class="field-row field-row-3">
+          <label class="field">
+            <span>本金 (USD)</span>
+            <input id="inputAccountUsd" type="number" min="0" step="100" placeholder="例如 77000" />
+          </label>
+          <label class="field">
+            <span>單筆風險 %</span>
+            <input id="inputRiskPct" type="number" min="0.1" max="10" step="0.1" value="1.0" />
+          </label>
+          <label class="field">
+            <span>單倉上限 %</span>
+            <input id="inputMaxPosPct" type="number" min="1" max="100" step="1" value="20" />
+          </label>
+        </div>
         <div class="modal-actions">
           <button id="clearKeysBtn" type="button" class="btn-danger">清除本機 Key</button>
           <button type="submit" class="btn-primary">儲存並載入</button>
@@ -143,6 +157,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

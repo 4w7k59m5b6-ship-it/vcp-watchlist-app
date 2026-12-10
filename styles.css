@@ -280,8 +280,18 @@ body {
   border: 1px solid var(--sig-b-border);
 }
 
-.levels-line.stale {
+.levels-line.stale,
+.sizing-line.stale {
   opacity: 0.45;
+}
+
+.sizing-line {
+  grid-column: 1 / -1;
+  margin-top: 3px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #2563eb;
+  font-variant-numeric: tabular-nums;
 }
 
 .vol-ratio {
@@ -406,6 +416,10 @@ body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+}
+
+.field-row-3 {
+  grid-template-columns: 1.3fr 1fr 1fr;
 }
 
 .field {

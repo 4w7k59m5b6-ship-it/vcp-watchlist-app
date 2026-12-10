@@ -19,6 +19,9 @@ const DEFAULT_SETTINGS = {
   colorMode: "cn", // "cn" = 紅升綠跌, "us" = 綠升紅跌
   ghToken: "", // read-only GitHub token for the private vcp_auto_bot repo (optional)
   ghRepo: "4w7k59m5b6-ship-it/vcp_auto_bot",
+  accountUsd: 0, // 本金 (USD)，0 表示隱藏入市量建議
+  riskPct: 1.0, // 單筆最大止損風險 %
+  maxPosPct: 20.0, // 單一持倉佔本金上限 %
 };
 
 /**
@@ -178,7 +181,7 @@ function positiveNumOrNull(v) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
 }
 
-/** Build {SYMBOL: {a, b, pivot, stop}} from vcp_candidates.json (tier1 > tier2 > all_reviewed). */
+/** Build {SYMBOL: {a, b, pivot, stop, chaseA, chaseB, aiScore}} from vcp_candidates.json. */
 function parseLevels(json) {
   const map = {};
   if (!json || typeof json !== "object") return map;
@@ -192,10 +195,113 @@ function parseLevels(json) {
         b: positiveNumOrNull(item.entry_b_price),
         pivot: positiveNumOrNull(item.pivot_price),
         stop: positiveNumOrNull(item.stop_price),
+        chaseA: positiveNumOrNull(item.chase_a_price),
+        chaseB: positiveNumOrNull(item.chase_b_price),
+        aiScore: positiveNumOrNull(item.ai_score),
       };
     }
   }
   return map;
+}
+
+/** Match vcp_auto_bot VIX exposure ceiling: VIX >= 25 -> 50%, >= 20 -> 75%, else 100%. */
+function parseExposureCeiling(json) {
+  const raw = json && json.market_filter ? json.market_filter.vix_str : "";
+  const vix = parseFloat(String(raw || ""));
+  if (!Number.isFinite(vix) || vix <= 0) return 100;
+  if (vix >= 25) return 50;
+  if (vix >= 20) return 75;
+  return 100;
+}
+
+/** Match gha-utils get_vcp_rating_band multiplier (ai_score on 0-10 scale). */
+function getRatingMultiplier(aiScore) {
+  if (aiScore === null || aiScore === undefined) return 1.0;
+  const s100 = aiScore * 10;
+  if (s100 >= 90) return 1.75;
+  if (s100 >= 80) return 1.0;
+  if (s100 >= 70) return 0.75;
+  return 0.0;
+}
+
+/**
+ * Position sizing matching gha-utils compute_breakout_position_plan.
+ * planMult = 0.5 for Plan A (pilot half-size) and 1.0 for Plan B (full confirmation).
+ */
+function computePositionShares(entry, stop, worstEntry, opts) {
+  const accountUsd = Number(opts && opts.accountUsd);
+  const riskPct = Number(opts && opts.riskPct);
+  const maxPosPct = Number(opts && opts.maxPosPct);
+  const exposureCeilingPct = Number(opts && opts.exposureCeilingPct != null ? opts.exposureCeilingPct : 100);
+  const planMult = Number(opts && opts.planMult != null ? opts.planMult : 1.0);
+  const maxStopRiskPct = 8.0;
+
+  if (
+    !entry || !stop || entry <= 0 || stop <= 0 || entry <= stop ||
+    !(accountUsd > 0) || !(riskPct > 0) || !(maxPosPct > 0) ||
+    !(exposureCeilingPct > 0) || !(planMult > 0)
+  ) {
+    return null;
+  }
+
+  const consEntry = worstEntry && worstEntry >= entry ? worstEntry : entry;
+  const riskPerShare = consEntry - stop;
+  if (!(riskPerShare > 0)) return null;
+
+  const stopDistPct = (riskPerShare / consEntry) * 100;
+  if (stopDistPct > maxStopRiskPct) {
+    return { shares: 0, valueUsd: 0, reason: "stop_wide", stopDistPct };
+  }
+
+  const ratingMult = getRatingMultiplier(opts ? opts.aiScore : null);
+  const scale = Math.min(1, Math.max(0, exposureCeilingPct / 100));
+  const effRiskPct = riskPct * ratingMult * scale * planMult;
+  if (!(effRiskPct > 0)) return null;
+
+  const effMaxPosPct = Math.min(maxPosPct, exposureCeilingPct) * planMult;
+  const sharesByRisk = Math.floor((accountUsd * (effRiskPct / 100)) / riskPerShare);
+  const sharesByCap = Math.floor((accountUsd * (effMaxPosPct / 100)) / consEntry);
+  const shares = Math.max(0, Math.min(sharesByRisk, sharesByCap));
+  const valueUsd = shares * consEntry;
+  const reason = shares === 0 ? "cap_zero" : (sharesByCap < sharesByRisk ? "cap" : "risk");
+
+  return { shares, valueUsd, reason, stopDistPct };
+}
+
+function formatUsdShort(val) {
+  if (!Number.isFinite(val) || val <= 0) return "$0";
+  if (val >= 1000) return `$${(val / 1000).toFixed(1)}k`;
+  return `$${Math.round(val)}`;
+}
+
+function formatOnePlanSize(label, plan) {
+  if (!plan) return "";
+  if (plan.reason === "stop_wide") return `${label} 0股(止損>8%)`;
+  if (plan.shares === 0) return `${label} 0股(超上限)`;
+  return `${label} ${plan.shares}股 (${formatUsdShort(plan.valueUsd)})`;
+}
+
+function formatSizingLine(levels, opts) {
+  if (!levels || !opts || !(Number(opts.accountUsd) > 0) || levels.stop === null) return "";
+  const baseOpts = {
+    accountUsd: opts.accountUsd,
+    riskPct: opts.riskPct,
+    maxPosPct: opts.maxPosPct,
+    exposureCeilingPct: opts.exposureCeilingPct,
+    aiScore: levels.aiScore,
+  };
+  const parts = [];
+  if (levels.a !== null) {
+    const planA = computePositionShares(levels.a, levels.stop, levels.chaseA, { ...baseOpts, planMult: 0.5 });
+    const txtA = formatOnePlanSize("A(半倉)", planA);
+    if (txtA) parts.push(txtA);
+  }
+  if (levels.b !== null) {
+    const planB = computePositionShares(levels.b, levels.stop, levels.chaseB, { ...baseOpts, planMult: 1.0 });
+    const txtB = formatOnePlanSize("B(標準)", planB);
+    if (txtB) parts.push(txtB);
+  }
+  return parts.length > 0 ? `倉位：${parts.join(" · ")}` : "";
 }
 
 /** vcp_auto_bot writes updated_at as a naive HKT string: "YYYY-MM-DD HH:MM:SS". */
@@ -282,6 +388,11 @@ if (typeof module !== "undefined" && module.exports) {
     triggerInfo,
     formatTrigger,
     getBreakoutTier,
+    parseExposureCeiling,
+    getRatingMultiplier,
+    computePositionShares,
+    formatUsdShort,
+    formatSizingLine,
   };
 }
 
@@ -295,7 +406,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     timerId: null,
     isFetching: false,
     barsCache: { key: "", map: {} },
-    levels: { map: {}, updatedAt: null, ts: 0, sig: "", status: "off", error: "" },
+    levels: { map: {}, updatedAt: null, exposureCeilingPct: 100, ts: 0, sig: "", status: "off", error: "" },
   };
 
   const els = {
@@ -319,6 +430,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     clearKeysBtn: document.getElementById("clearKeysBtn"),
     inputGhToken: document.getElementById("inputGhToken"),
     inputGhRepo: document.getElementById("inputGhRepo"),
+    inputAccountUsd: document.getElementById("inputAccountUsd"),
+    inputRiskPct: document.getElementById("inputRiskPct"),
+    inputMaxPosPct: document.getElementById("inputMaxPosPct"),
   };
 
   function loadSettings() {
@@ -441,6 +555,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const levelsHtml = levelsLine
           ? `<div class="levels-line${row.levelsStale ? " stale" : ""}">${escapeHtml(levelsLine)}</div>`
           : "";
+        const sizingLine = formatSizingLine(row.levels, {
+          accountUsd: state.settings.accountUsd,
+          riskPct: state.settings.riskPct,
+          maxPosPct: state.settings.maxPosPct,
+          exposureCeilingPct: state.levels.exposureCeilingPct,
+        });
+        const sizingHtml = sizingLine
+          ? `<div class="sizing-line${row.levelsStale ? " stale" : ""}">${escapeHtml(sizingLine)}</div>`
+          : "";
         const sigTier = getBreakoutTier(row.price, row.volRatio, row.levels, row.levelsStale);
         const rowCls = sigTier ? `stock-row signal-${sigTier}` : "stock-row";
         return `
@@ -455,7 +578,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             <div class="cell-num">${formatPrice(row.price)}${trigHtml}</div>
             <div class="cell-num ${cls}">${formatChangePct(row.changePct)}</div>
             <div class="cell-num cell-vol">${formatVolume(row.volume)}<div class="vol-ratio${row.volRatio !== null && row.volRatio >= 1.5 ? " hot" : ""}">${formatRatio(row.volRatio)}</div></div>
-            ${levelsHtml}
+            ${levelsHtml}${sizingHtml}
           </a>
         `;
       })
@@ -530,6 +653,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       state.levels = {
         map: parseLevels(json),
         updatedAt: parseUpdatedAt(json.updated_at),
+        exposureCeilingPct: parseExposureCeiling(json),
         ts: Date.now(),
         sig,
         status: "ok",
@@ -538,7 +662,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     } catch (err) {
       const reason = err && err.name === "AbortError" ? "逢時" : (err && err.message) || "未知錯誤";
       // Fallback: levels unavailable -> hide them (rows keep price/volume), retry soon.
-      state.levels = { map: {}, updatedAt: null, ts: Date.now(), sig, status: "error", error: reason };
+      state.levels = { map: {}, updatedAt: null, exposureCeilingPct: 100, ts: Date.now(), sig, status: "error", error: reason };
     } finally {
       clearTimeout(timer);
     }
@@ -659,6 +783,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     els.inputBaseUrl.value = state.settings.baseUrl || DEFAULT_SETTINGS.baseUrl;
     els.inputGhToken.value = state.settings.ghToken || "";
     els.inputGhRepo.value = state.settings.ghRepo || DEFAULT_SETTINGS.ghRepo;
+    els.inputAccountUsd.value = state.settings.accountUsd > 0 ? String(state.settings.accountUsd) : "";
+    els.inputRiskPct.value = String(state.settings.riskPct ?? DEFAULT_SETTINGS.riskPct);
+    els.inputMaxPosPct.value = String(state.settings.maxPosPct ?? DEFAULT_SETTINGS.maxPosPct);
     els.settingsModal.classList.remove("hidden");
   }
 
@@ -705,6 +832,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         baseUrl: els.inputBaseUrl.value,
         ghToken: els.inputGhToken.value.trim(),
         ghRepo: els.inputGhRepo.value.trim() || DEFAULT_SETTINGS.ghRepo,
+        accountUsd: Math.max(0, Number(els.inputAccountUsd.value) || 0),
+        riskPct: Number(els.inputRiskPct.value) > 0 ? Number(els.inputRiskPct.value) : DEFAULT_SETTINGS.riskPct,
+        maxPosPct: Number(els.inputMaxPosPct.value) > 0 ? Number(els.inputMaxPosPct.value) : DEFAULT_SETTINGS.maxPosPct,
       });
       closeModal();
       refreshQuotes();
