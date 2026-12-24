@@ -6,6 +6,7 @@ const DATA_BASE_URL = "https://data.alpaca.markets";
 const INDEX_SYMBOLS = ["DIA", "QQQ", "SPY"];
 const REQUEST_TIMEOUT_MS = 10000;
 const LEVELS_PATH = "output/vcp_candidates.json";
+const JLAW_LEVELS_PATH = "data/jlaw_signals.json";
 const POSITIONS_PATH = "data/my_positions.json";
 const LEVELS_TTL_MS = 5 * 60 * 1000;
 const POSITIONS_TTL_MS = 60 * 1000;
@@ -21,6 +22,7 @@ const DEFAULT_SETTINGS = {
   colorMode: "cn", // "cn" = 紅升綠跌, "us" = 綠升紅跌
   ghToken: "", // read-only GitHub token for the private vcp_auto_bot repo (optional)
   ghRepo: "4w7k59m5b6-ship-it/vcp_auto_bot",
+  jlawGhRepo: "4w7k59m5b6-ship-it/jlaw_quant_bot", // optional JLaw signals merge source
   accountUsd: 0, // 本金 (USD)，0 表示隱藏入市量建議
   riskPct: 1.0, // 單筆最大止損風險 %
   maxPosPct: 20.0, // 單一持倉佔本金上限 %
@@ -67,9 +69,28 @@ function computeRowMetrics(asset, snapshot) {
   const volume = snapshot.dailyBar && typeof snapshot.dailyBar.v === "number"
     ? snapshot.dailyBar.v
     : null;
+  const dayHigh = snapshot.dailyBar && typeof snapshot.dailyBar.h === "number"
+    ? snapshot.dailyBar.h
+    : null;
+  const dayLow = snapshot.dailyBar && typeof snapshot.dailyBar.l === "number"
+    ? snapshot.dailyBar.l
+    : null;
 
   const dailyBarT = snapshot.dailyBar && snapshot.dailyBar.t ? snapshot.dailyBar.t : null;
-  return { symbol, name, price, prevClose, changePct, volume, dailyBarT, avgVolume: null, volRatio: null };
+  return {
+    symbol,
+    name,
+    price,
+    prevClose,
+    changePct,
+    volume,
+    dayHigh,
+    dayLow,
+    dailyBarT,
+    avgVolume: null,
+    volRatio: null,
+    volSource: volume !== null ? "IEX" : null,
+  };
 }
 
 /** ET calendar date (YYYY-MM-DD) for a given instant. */
@@ -83,10 +104,23 @@ function etDateString(now) {
 }
 
 /**
- * Fraction of the regular US session (09:30-16:00 ET) elapsed, used to scale the
- * 30D average volume. Returns 1 when the latest daily bar is not today's live
- * session (pre-market, after close, weekend, holiday) and null in the first 5 minutes.
+ * Empirical US regular-session (09:30-16:00 ET) cumulative volume curve (U-shaped).
+ * Returns 1 when the latest daily bar is not today's live session (pre-market,
+ * after close, weekend, holiday) and null during the noisy first 15 minutes.
  */
+const INTRADAY_VOL_CURVE = [
+  [0, 0.0],
+  [15, 0.11],
+  [30, 0.19],
+  [60, 0.30],
+  [120, 0.46],
+  [180, 0.58],
+  [240, 0.69],
+  [300, 0.80],
+  [360, 0.90],
+  [390, 1.0],
+];
+
 function getSessionFraction(dailyBarT, now = new Date()) {
   if (!dailyBarT || String(dailyBarT).slice(0, 10) !== etDateString(now)) return 1;
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -102,8 +136,15 @@ function getSessionFraction(dailyBarT, now = new Date()) {
   const CLOSE = 960;
   if (mins < OPEN || mins >= CLOSE) return 1;
   const elapsed = mins - OPEN;
-  if (elapsed < 5) return null;
-  return elapsed / (CLOSE - OPEN);
+  if (elapsed < 15) return null;
+  for (let i = 1; i < INTRADAY_VOL_CURVE.length; i++) {
+    const [t1, f1] = INTRADAY_VOL_CURVE[i];
+    if (elapsed <= t1) {
+      const [t0, f0] = INTRADAY_VOL_CURVE[i - 1];
+      return f0 + ((elapsed - t0) / (t1 - t0)) * (f1 - f0);
+    }
+  }
+  return 1;
 }
 
 /** Mean daily volume of the last maxDays completed bars (excluding the live day). */
@@ -183,10 +224,39 @@ function positiveNumOrNull(v) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
 }
 
-/** Build {SYMBOL: {a, b, pivot, stop, chaseA, chaseB, aiScore}} from vcp_candidates.json. */
+/** Build {SYMBOL: {a, b, pivot, stop, chaseA, chaseB, aiScore}} from jlaw_signals.json. */
+function parseJlawLevels(json) {
+  const map = {};
+  if (!json || typeof json !== "object") return map;
+  for (const list of [json.actionable_setups, json.watchlist_vcp]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const sym = normalizeLevelSymbol(item && item.ticker);
+      if (!sym || map[sym]) continue;
+      const entry = positiveNumOrNull(item.entry_price);
+      const isBreakout = String(item.setup_type || "").includes("BREAKOUT");
+      map[sym] = {
+        a: entry,
+        b: null,
+        pivot: positiveNumOrNull(item.pivot_price),
+        stop: positiveNumOrNull(item.stop_loss),
+        chaseA: entry && isBreakout ? Math.round(entry * 1.02 * 100) / 100 : null,
+        chaseB: null,
+        aiScore: positiveNumOrNull(item.ai_score),
+        source: "jlaw",
+      };
+    }
+  }
+  return map;
+}
+
+/** Build {SYMBOL: {a, b, pivot, stop, chaseA, chaseB, aiScore}} from vcp_candidates.json or jlaw_signals.json. */
 function parseLevels(json) {
   const map = {};
   if (!json || typeof json !== "object") return map;
+  if (json.spec_version === "v2" || Array.isArray(json.actionable_setups) || Array.isArray(json.watchlist_vcp)) {
+    return parseJlawLevels(json);
+  }
   for (const list of [json.tier1, json.tier2, json.all_reviewed]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
@@ -347,24 +417,75 @@ function formatTrigger(info) {
 
 /**
  * Row breakout highlight tier:
- * - "b": price >= B and volRatio >= 1.5 (takes priority over "a")
- * - "a": price >= A and volRatio >= 1.5
- * - "": no highlight (also suppressed when levels are stale or values missing)
+ * - "b": price >= B (and <= chase limit) and volRatio >= minVolRatio and not fading
+ * - "a": price >= A (and <= chase limit) and volRatio >= minVolRatio and not fading
+ * - "": no highlight (suppressed when stale, market weak & <2x, over-chased, or upper-wick fade)
  */
-function getBreakoutTier(price, volRatio, levels, isStale = false) {
+function getBreakoutGuardNote(price, volRatio, levels, isStale = false, opts = {}) {
   if (
     isStale ||
     !levels ||
     typeof price !== "number" ||
     Number.isNaN(price) ||
     typeof volRatio !== "number" ||
-    Number.isNaN(volRatio) ||
-    volRatio < 1.5
+    Number.isNaN(volRatio)
+  ) {
+    return null;
+  }
+  const minVol = opts && opts.marketWeak ? 2.0 : 1.5;
+  if (volRatio < minVol) return null;
+
+  const hasRange =
+    typeof opts.dayHigh === "number" &&
+    typeof opts.dayLow === "number" &&
+    opts.dayHigh > opts.dayLow;
+  const closePos = hasRange ? (price - opts.dayLow) / (opts.dayHigh - opts.dayLow) : 1.0;
+
+  if (typeof levels.b === "number" && price >= levels.b) {
+    const chaseLimB = typeof levels.chaseB === "number" ? levels.chaseB : levels.b * 1.03;
+    if (closePos < 0.5) return { code: "fade", text: "⚠️ 衝高回落", cls: "pill-stop" };
+    if (price > chaseLimB) return { code: "chase", text: "⚠️ 過追高線", cls: "pill-target" };
+    return null;
+  }
+  if (typeof levels.a === "number" && price >= levels.a) {
+    const chaseLimA = typeof levels.chaseA === "number" ? levels.chaseA : levels.a * 1.03;
+    if (closePos < 0.5) return { code: "fade", text: "⚠️ 衝高回落", cls: "pill-stop" };
+    if (price > chaseLimA) return { code: "chase", text: "⚠️ 過追高線", cls: "pill-target" };
+    return null;
+  }
+  return null;
+}
+
+function getBreakoutTier(price, volRatio, levels, isStale = false, opts = {}) {
+  if (
+    isStale ||
+    !levels ||
+    typeof price !== "number" ||
+    Number.isNaN(price) ||
+    typeof volRatio !== "number" ||
+    Number.isNaN(volRatio)
   ) {
     return "";
   }
-  if (typeof levels.b === "number" && price >= levels.b) return "b";
-  if (typeof levels.a === "number" && price >= levels.a) return "a";
+  const minVol = opts && opts.marketWeak ? 2.0 : 1.5;
+  if (volRatio < minVol) return "";
+
+  const hasRange =
+    typeof opts.dayHigh === "number" &&
+    typeof opts.dayLow === "number" &&
+    opts.dayHigh > opts.dayLow;
+  if (hasRange && (price - opts.dayLow) / (opts.dayHigh - opts.dayLow) < 0.5) {
+    return "";
+  }
+
+  if (typeof levels.b === "number" && price >= levels.b) {
+    const chaseLimB = typeof levels.chaseB === "number" ? levels.chaseB : levels.b * 1.03;
+    if (price <= chaseLimB) return "b";
+  }
+  if (typeof levels.a === "number" && price >= levels.a) {
+    const chaseLimA = typeof levels.chaseA === "number" ? levels.chaseA : levels.a * 1.03;
+    if (price <= chaseLimA) return "a";
+  }
   return "";
 }
 
@@ -485,12 +606,14 @@ if (typeof module !== "undefined" && module.exports) {
     formatRatio,
     normalizeLevelSymbol,
     parseLevels,
+    parseJlawLevels,
     parseUpdatedAt,
     isLevelsStale,
     formatLevelsLine,
     triggerInfo,
     formatTrigger,
     getBreakoutTier,
+    getBreakoutGuardNote,
     parseExposureCeiling,
     getRatingMultiplier,
     computePositionShares,
@@ -518,6 +641,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     timerId: null,
     isFetching: false,
     barsCache: { key: "", map: {} },
+    marketWeak: false,
     levels: { map: {}, updatedAt: null, exposureCeilingPct: 100, ts: 0, sig: "", status: "off", error: "" },
     positions: { map: {}, sha: null, ts: 0, sig: "", status: "off", error: "" },
   };
@@ -616,13 +740,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function updateIndexBar(snapshots) {
+    const pctMap = {};
     for (const sym of INDEX_SYMBOLS) {
       const el = document.getElementById(`idx-${sym}`);
-      if (!el) continue;
       const m = computeRowMetrics({ symbol: sym, name: sym }, snapshots[sym]);
+      pctMap[sym] = m.changePct;
+      if (!el) continue;
       el.textContent = formatChangePct(m.changePct);
       el.className = "market-val " + (m.changePct > 0 ? "up" : m.changePct < 0 ? "down" : "flat");
     }
+    state.marketWeak =
+      typeof pctMap.SPY === "number" &&
+      typeof pctMap.QQQ === "number" &&
+      pctMap.SPY <= -0.8 &&
+      pctMap.QQQ <= -0.8;
   }
 
   function renderSortArrows() {
@@ -688,16 +819,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const sizingHtml = sizingLine
           ? `<div class="sizing-line${row.levelsStale ? " stale" : ""}">${escapeHtml(sizingLine)}</div>`
           : "";
-        const sigTier = getBreakoutTier(row.price, row.volRatio, row.levels, row.levelsStale);
+        const tierOpts = {
+          marketWeak: state.marketWeak,
+          dayHigh: row.dayHigh,
+          dayLow: row.dayLow,
+        };
+        const sigTier = getBreakoutTier(row.price, row.volRatio, row.levels, row.levelsStale, tierOpts);
+        const guardNote = sigTier ? null : getBreakoutGuardNote(row.price, row.volRatio, row.levels, row.levelsStale, tierOpts);
         const rowCls = sigTier ? `stock-row signal-${sigTier}` : "stock-row";
+        const minHotVol = state.marketWeak ? 2.0 : 1.5;
         const pos = state.positions.map[normalizeLevelSymbol(row.symbol)] || null;
-        const heldBadge = pos
-          ? `<span class="pill-badge pill-held">已持倉 ${pos.shares}股</span>`
-          : "";
+        const badges = [];
+        if (pos) badges.push(`<span class="pill-badge pill-held">已持倉 ${pos.shares}股</span>`);
+        if (guardNote) badges.push(`<span class="pill-badge ${guardNote.cls}">${escapeHtml(guardNote.text)}</span>`);
+        const badgesHtml = badges.length ? `<div class="row-badges" style="margin-top:4px;">${badges.join("")}</div>` : "";
         const actionBtn = state.settings.ghToken
           ? `<button class="row-action-btn" type="button" data-action-pos="${escapeHtml(row.symbol)}">${pos ? "✎ 持倉" : "＋ 買入"}</button>`
           : "";
-        const subLeft = `${levelsHtml}${sizingHtml}${heldBadge ? `<div class="row-badges" style="margin-top:4px;">${heldBadge}</div>` : ""}`;
+        const subLeft = `${levelsHtml}${sizingHtml}${badgesHtml}`;
         const subRowHtml = subLeft || actionBtn
           ? `<div class="vcp-subrow"><div class="vcp-sub-left">${subLeft}</div>${actionBtn}</div>`
           : "";
@@ -712,7 +851,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             </div>
             <div class="cell-num">${formatPrice(row.price)}${trigHtml}</div>
             <div class="cell-num ${cls}">${formatChangePct(row.changePct)}</div>
-            <div class="cell-num cell-vol">${formatVolume(row.volume)}<div class="vol-ratio${row.volRatio !== null && row.volRatio >= 1.5 ? " hot" : ""}">${formatRatio(row.volRatio)}</div></div>
+            <div class="cell-num cell-vol">${formatVolume(row.volume)}<div class="vol-ratio${row.volRatio !== null && row.volRatio >= minHotVol ? " hot" : ""}">${formatRatio(row.volRatio)}</div></div>
             ${subRowHtml}
           </a>
         `;
@@ -722,13 +861,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const sizingNote = state.settings.accountUsd > 0
         ? '<br/>倉位：A(半倉)＝50%試倉；B(標準)＝未入A時100%滿倉（已入A則破B補至B股數）'
         : '';
+      const volThresholdText = state.marketWeak ? "2.0x（大盤逆風）" : "1.5x";
       els.listContainer.insertAdjacentHTML(
         "beforeend",
         '<div class="levels-legend">' +
           'A＝初級突破買點　B＝前高突破買點　P＝Pivot 樞紐價　止損＝跌破即離場<br/>' +
           '距 B：現價相對 B 價嘅百分比；已破 B：現價 ≥ B 價<br/>' +
-          '<span class="legend-swatch sw-a"></span>≥A + 1.5x量（初級放量）　' +
-          '<span class="legend-swatch sw-b"></span>≥B + 1.5x量（確認放量突破）' +
+          `<span class="legend-swatch sw-a"></span>≥A + ${volThresholdText}量（初級放量）　` +
+          `<span class="legend-swatch sw-b"></span>≥B + ${volThresholdText}量（確認放量突破）` +
           sizingNote +
         '</div>'
       );
@@ -866,7 +1006,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
   }
 
-  /** 30D average IEX volume per symbol; cached per (ET date + symbol set). Failures degrade to no ratio. */
+  /** 30D average consolidated SIP volume per symbol; cached per (ET date + symbol set). */
   async function loadAvgVolumes(symbols) {
     const key = `${etDateString(new Date())}|${[...symbols].sort().join(",")}`;
     if (state.barsCache.key === key) return state.barsCache.map;
@@ -875,7 +1015,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const start = new Date(Date.now() - 70 * 86400000).toISOString();
       const qs = encodeURIComponent(symbols.join(","));
       const data = await alpacaFetch(
-        `${DATA_BASE_URL}/v2/stocks/bars?symbols=${qs}&timeframe=1Day&start=${encodeURIComponent(start)}&limit=10000&feed=iex`
+        `${DATA_BASE_URL}/v2/stocks/bars?symbols=${qs}&timeframe=1Day&start=${encodeURIComponent(start)}&limit=10000&feed=sip`
       );
       for (const sym of symbols) {
         map[sym] = (data && data.bars && data.bars[sym]) || [];
@@ -887,14 +1027,36 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return map;
   }
 
-  /** Read A/B/pivot/stop levels from the private vcp_auto_bot repo. Never throws; degrades to no levels. */
+  /** Live consolidated SIP 1Day bar (today's full-market volume + H/L). Never throws. */
+  async function loadLiveSipBars(symbols) {
+    const map = {};
+    if (!symbols || symbols.length === 0) return map;
+    try {
+      const start = new Date(Date.now() - 5 * 86400000).toISOString();
+      const qs = encodeURIComponent(symbols.join(","));
+      const data = await alpacaFetch(
+        `${DATA_BASE_URL}/v2/stocks/bars?symbols=${qs}&timeframe=1Day&start=${encodeURIComponent(start)}&limit=1000&feed=sip`
+      );
+      for (const sym of symbols) {
+        const list = data && data.bars && data.bars[sym];
+        if (Array.isArray(list) && list.length > 0) {
+          map[sym] = list[list.length - 1];
+        }
+      }
+    } catch (_) {
+      // Degrade gracefully to IEX snapshot volume
+    }
+    return map;
+  }
+
+  /** Read A/B/pivot/stop levels from vcp_auto_bot and best-effort merge jlaw_quant_bot signals. */
   async function loadLevels() {
-    const { ghToken, ghRepo } = state.settings;
+    const { ghToken, ghRepo, jlawGhRepo } = state.settings;
     if (!ghToken || !ghRepo) {
       state.levels = { map: {}, updatedAt: null, ts: 0, sig: "", status: "off", error: "" };
       return;
     }
-    const sig = `${ghRepo}|${ghToken}`;
+    const sig = `${ghRepo}|${jlawGhRepo || ""}|${ghToken}`;
     const fresh =
       state.levels.sig === sig &&
       Date.now() - state.levels.ts < (state.levels.status === "error" ? LEVELS_RETRY_MS : LEVELS_TTL_MS);
@@ -902,28 +1064,56 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const ghHeaders = {
+      Authorization: `Bearer ${ghToken}`,
+      Accept: "application/vnd.github.raw+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
     try {
-      const resp = await fetch(`https://api.github.com/repos/${ghRepo}/contents/${LEVELS_PATH}`, {
-        headers: {
-          Authorization: `Bearer ${ghToken}`,
-          Accept: "application/vnd.github.raw+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
+      const vcpPromise = fetch(`https://api.github.com/repos/${ghRepo}/contents/${LEVELS_PATH}`, {
+        headers: ghHeaders,
         signal: controller.signal,
       });
-      if (!resp.ok) {
+      const jlawPromise = jlawGhRepo
+        ? fetch(`https://api.github.com/repos/${jlawGhRepo}/contents/${JLAW_LEVELS_PATH}`, {
+            headers: ghHeaders,
+            signal: controller.signal,
+          }).catch(() => null)
+        : Promise.resolve(null);
+
+      const [resp, jlawResp] = await Promise.all([vcpPromise, jlawPromise]);
+      let mergedMap = {};
+      let updatedAt = null;
+      let exposureCeilingPct = 100;
+      let gotAny = false;
+
+      if (resp.ok) {
+        const json = await resp.json();
+        if (json && typeof json === "object" && !Array.isArray(json)) {
+          mergedMap = { ...parseLevels(json) };
+          updatedAt = parseUpdatedAt(json.updated_at || json.updatedAt);
+          exposureCeilingPct = parseExposureCeiling(json);
+          gotAny = true;
+        }
+      }
+      if (jlawResp && jlawResp.ok) {
+        const jlawJson = await jlawResp.json().catch(() => null);
+        if (jlawJson && typeof jlawJson === "object" && !Array.isArray(jlawJson)) {
+          const jlawMap = parseJlawLevels(jlawJson);
+          mergedMap = { ...jlawMap, ...mergedMap };
+          if (!updatedAt) updatedAt = parseUpdatedAt(jlawJson.updatedAt || jlawJson.updated_at);
+          gotAny = true;
+        }
+      }
+      if (!gotAny) {
         const err = new Error(`HTTP ${resp.status}`);
         err.status = resp.status;
         throw err;
       }
-      const json = await resp.json();
-      if (!json || typeof json !== "object" || Array.isArray(json)) {
-        throw new Error("格式錯誤");
-      }
       state.levels = {
-        map: parseLevels(json),
-        updatedAt: parseUpdatedAt(json.updated_at),
-        exposureCeilingPct: parseExposureCeiling(json),
+        map: mergedMap,
+        updatedAt,
+        exposureCeilingPct,
         ts: Date.now(),
         sig,
         status: "ok",
@@ -1096,7 +1286,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
 
       updateIndexBar(snapshots || {});
-      const barsMap = allStockSymbols.length > 0 ? await loadAvgVolumes(allStockSymbols) : {};
+      const [barsMap, liveSipMap] = allStockSymbols.length > 0
+        ? await Promise.all([loadAvgVolumes(allStockSymbols), loadLiveSipBars(allStockSymbols)])
+        : [{}, {}];
       const levelsStale = isLevelsStale(state.levels.updatedAt);
       const nowDate = new Date();
       const assetBySym = {};
@@ -1108,6 +1300,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       function buildRow(assetObj) {
         const sym = String(assetObj.symbol || "").toUpperCase();
         const row = computeRowMetrics(assetObj, snapshots ? snapshots[sym] : null);
+        const sipBar = liveSipMap[sym];
+        if (sipBar && typeof sipBar.v === "number") {
+          row.volume = sipBar.v;
+          row.volSource = "SIP";
+          if (sipBar.t) row.dailyBarT = sipBar.t;
+          if (typeof sipBar.h === "number") row.dayHigh = sipBar.h;
+          if (typeof sipBar.l === "number") row.dayLow = sipBar.l;
+        }
         const excludeDate = row.dailyBarT ? String(row.dailyBarT).slice(0, 10) : "";
         row.avgVolume = avgVolumeFromBars(barsMap[sym], excludeDate);
         row.volRatio = computeVolRatio(
@@ -1130,7 +1330,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
 
       const nowStr = new Date().toLocaleTimeString("zh-HK", { hour12: false });
-      els.updatedAt.textContent = `IEX ${nowStr}`;
+      const hasSip = Object.keys(liveSipMap).length > 0;
+      els.updatedAt.textContent = `${hasSip ? "SIP量·IEX價" : "IEX"} ${nowStr}`;
       if (!matched) {
         setStatus(`未搵到名為「${targetName}」嘅 Watchlist`, true);
       } else {

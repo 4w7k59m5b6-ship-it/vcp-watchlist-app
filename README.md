@@ -22,7 +22,7 @@
 改完程式碼想即刻預覽（唔使等 GitHub Pages 部署排隊），直接用 Python 起一個本機靜態伺服器：
 
 ```powershell
-python -m http.server 8765 --bind 127.0.0.1 --directory "c:\Users\user\OneDrive\Documents\GitHub\vcp-watchlist-app"
+python -m http.server 8765 --bind 127.0.0.1 --directory "c:\Users\Documents\GitHub\vcp-watchlist-app"
 ```
 
 然後用瀏覽器打開 `http://127.0.0.1:8765/`（因網域與 GitHub Pages 不同，首次開本機版需喺右上角 `⚙` 填一次本機 `localStorage` 設定；之後修改檔案只需按 `F5` 即時刷新）。
