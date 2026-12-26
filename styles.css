@@ -338,6 +338,34 @@ body {
   font-style: italic;
 }
 
+.jlaw-live-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.jlaw-pill-hot {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+.jlaw-pill-ok {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+
+.jlaw-pill-warn {
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+}
+
+.jlaw-pill-neutral {
+  background: rgba(37, 99, 235, 0.10);
+  color: #1e40af;
+}
+
 .sizing-line {
   grid-column: 1 / -1;
   margin-top: 3px;

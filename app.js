@@ -316,22 +316,92 @@ function parseJlawLevels(json) {
   return map;
 }
 
+/** Compute live U-curve projected EOD volume and JLaw breakout/pullback signal badge. */
+function computeJlawIntradaySignal(row, levels, sessionFraction) {
+  if (!row || !levels || levels.source !== "jlaw" || !levels.jlaw) return null;
+  if (sessionFraction === null) {
+    return {
+      code: "early",
+      text: "⏳ 開市頭15m量能未穩（暫不判定放量/縮量）",
+      cls: "jlaw-pill-neutral",
+      projectedVol: null,
+      ratio: null,
+    };
+  }
+  const cl = levels.jlaw.checklist;
+  const frac = typeof sessionFraction === "number" && sessionFraction > 0 ? sessionFraction : 1;
+  const volPrefix = frac < 1 ? "預估全日" : "收市量";
+  const projectedVol = typeof row.volume === "number" && row.volume > 0 ? row.volume / frac : null;
+  const avgRef = (cl && cl.avgVol50d) || row.avgVolume;
+  const ratio = projectedVol !== null && avgRef > 0 ? projectedVol / avgRef : row.volRatio;
+  const volSummary = projectedVol !== null && ratio !== null
+    ? `（${volPrefix} ${formatVolCompact(projectedVol)} / ${ratio.toFixed(1)}x）`
+    : "";
+
+  const price = row.price;
+  if (typeof price !== "number" || !(price > 0)) {
+    return volSummary
+      ? { code: "vol_only", text: volSummary.slice(1, -1), cls: "jlaw-pill-neutral", projectedVol, ratio }
+      : null;
+  }
+
+  if (levels.stop !== null && price <= levels.stop) {
+    return { code: "stop", text: `🔴 跌穿止損 $${levels.stop.toFixed(2)}${volSummary}`, cls: "jlaw-pill-warn", projectedVol, ratio };
+  }
+
+  const breakRef = (cl && cl.trendlineBreak) || (cl && cl.pivotPrice) || levels.pivot;
+  if (breakRef !== null && price >= breakRef) {
+    if (ratio !== null && ratio >= 1.4) {
+      return { code: "breakout_ok", text: `🔥 突破放量達標${volSummary}`, cls: "jlaw-pill-hot", projectedVol, ratio };
+    }
+    if (ratio !== null && ratio < 1.0) {
+      return { code: "breakout_low_vol", text: `⚠️ 破位但量不足${volSummary}`, cls: "jlaw-pill-warn", projectedVol, ratio };
+    }
+    return { code: "breakout_watch", text: `🟡 破位觀察量能${volSummary}`, cls: "jlaw-pill-neutral", projectedVol, ratio };
+  }
+
+  if (cl && cl.pullbackLow !== null && cl.pullbackHigh !== null && price >= cl.pullbackLow * 0.995 && price <= cl.pullbackHigh * 1.005) {
+    if (ratio !== null && ratio < 0.75) {
+      if (frac < 0.58) {
+        return { code: "pullback_early", text: `🟡 暫縮量待尾市確認${volSummary}`, cls: "jlaw-pill-neutral", projectedVol, ratio };
+      }
+      return { code: "pullback_ok", text: `🟢 回踩縮量達標${volSummary}`, cls: "jlaw-pill-ok", projectedVol, ratio };
+    }
+    if (ratio !== null && ratio >= 1.2) {
+      return { code: "pullback_heavy", text: `⚠️ 回踩放量留意${volSummary}`, cls: "jlaw-pill-warn", projectedVol, ratio };
+    }
+    return { code: "pullback_zone", text: `🔵 位於回踩區${volSummary}`, cls: "jlaw-pill-neutral", projectedVol, ratio };
+  }
+
+  if (volSummary) {
+    return { code: "watch", text: `📊 ${volPrefix} ${formatVolCompact(projectedVol)} (${ratio.toFixed(1)}x)`, cls: "jlaw-pill-neutral", projectedVol, ratio };
+  }
+  return null;
+}
+
 /** Render concise HTML checklist panel for JLaw-sourced rows (XSS-escaped, graceful on legacy JSON). */
-function formatJlawChecklistHtml(levels, isStale) {
+function formatJlawChecklistHtml(levels, isStale, row = null) {
   if (!levels || levels.source !== "jlaw" || !levels.jlaw) return "";
   const j = levels.jlaw;
   const rows = [];
 
+  if (row) {
+    const liveSig = computeJlawIntradaySignal(row, levels, row.sessionFraction);
+    if (liveSig && liveSig.text) {
+      rows.push(`<div class="jlaw-row"><span class="jlaw-live-pill ${liveSig.cls}">${escapeHtml(liveSig.text)}</span></div>`);
+    }
+  }
+
   const metaParts = [];
   if (j.setupType) metaParts.push(`<span class="jlaw-tag">${escapeHtml(j.setupType)}</span>`);
-  if (j.scoreTotal !== null) metaParts.push(`評分 <b>${j.scoreTotal.toFixed(1)}</b>`);
-  if (j.rsRating !== null) metaParts.push(`RS ${Math.round(j.rsRating)}`);
+  if (typeof j.scoreTotal === "number") metaParts.push(`評分 <b>${j.scoreTotal.toFixed(1)}</b>`);
+  if (typeof j.rsRating === "number") metaParts.push(`RS ${Math.round(j.rsRating)}`);
   if (j.fundamentalStatus) metaParts.push(`基本面 ${escapeHtml(j.fundamentalStatus)}`);
-  if (j.daysToEarnings !== null) {
+  if (typeof j.daysToEarnings === "number") {
     const warn = j.daysToEarnings >= 0 && j.daysToEarnings <= 5 ? "⚠️" : "";
     metaParts.push(`${warn}財報 ${j.daysToEarnings}d`);
   }
-  if (levels.aiScore !== null) {
+  if (typeof levels.aiScore === "number") {
     const verd = j.aiVerdict ? `(${escapeHtml(j.aiVerdict)})` : "";
     metaParts.push(`AI <b>${levels.aiScore.toFixed(1)}</b>${verd}`);
   }
@@ -345,29 +415,29 @@ function formatJlawChecklistHtml(levels, isStale) {
   const cl = j.checklist;
   if (cl) {
     const pbParts = [];
-    if (cl.pullbackLow !== null && cl.pullbackHigh !== null) {
+    if (typeof cl.pullbackLow === "number" && typeof cl.pullbackHigh === "number") {
       pbParts.push(`🅰 回踩 <b>$${cl.pullbackLow.toFixed(2)}–$${cl.pullbackHigh.toFixed(2)}</b>`);
     }
-    if (cl.ema10 !== null && cl.ema20 !== null) {
+    if (typeof cl.ema10 === "number" && typeof cl.ema20 === "number") {
       pbParts.push(`(10E ${cl.ema10.toFixed(2)} / 20E ${cl.ema20.toFixed(2)})`);
     }
-    if (cl.pullbackVolMax !== null) {
-      const avgTxt = cl.avgVol50d !== null ? ` / 50D ${formatVolCompact(cl.avgVol50d)}` : "";
+    if (typeof cl.pullbackVolMax === "number") {
+      const avgTxt = typeof cl.avgVol50d === "number" ? ` / 50D ${formatVolCompact(cl.avgVol50d)}` : "";
       pbParts.push(`縮量 &lt;<b>${formatVolCompact(cl.pullbackVolMax)}</b>${avgTxt}`);
     }
     if (pbParts.length) rows.push(`<div class="jlaw-row">${pbParts.join(" · ")}</div>`);
 
     const boParts = [];
-    if (cl.trendlineBreak !== null) {
-      const cap = cl.trendlineMaxChase !== null ? ` (≤${cl.trendlineMaxChase.toFixed(2)})` : "";
+    if (typeof cl.trendlineBreak === "number") {
+      const cap = typeof cl.trendlineMaxChase === "number" ? ` (≤${cl.trendlineMaxChase.toFixed(2)})` : "";
       boParts.push(`斜線 <b>$${cl.trendlineBreak.toFixed(2)}</b>${cap}`);
     }
-    if (cl.pivotPrice !== null) {
-      const cap = cl.pivotMaxChase !== null ? ` (≤${cl.pivotMaxChase.toFixed(2)})` : "";
+    if (typeof cl.pivotPrice === "number") {
+      const cap = typeof cl.pivotMaxChase === "number" ? ` (≤${cl.pivotMaxChase.toFixed(2)})` : "";
       boParts.push(`Pivot <b>$${cl.pivotPrice.toFixed(2)}</b>${cap}`);
     }
-    if (cl.breakoutVolMin !== null) {
-      const prevTxt = cl.prevVol !== null ? ` / 昨量 ${formatVolCompact(cl.prevVol)}` : "";
+    if (typeof cl.breakoutVolMin === "number") {
+      const prevTxt = typeof cl.prevVol === "number" ? ` / 昨量 ${formatVolCompact(cl.prevVol)}` : "";
       boParts.push(`放量 &gt;<b>${formatVolCompact(cl.breakoutVolMin)}</b>${prevTxt}`);
     }
     if (boParts.length) rows.push(`<div class="jlaw-row">🅱 突破 ${boParts.join(" · ")}</div>`);
@@ -377,15 +447,15 @@ function formatJlawChecklistHtml(levels, isStale) {
   if (pp && (pp.shares || pp.beTrigger || pp.target4r)) {
     const riskParts = [];
     if (pp.shares) {
-      const pctTxt = pp.positionPct !== null ? ` (${(pp.positionPct * 100).toFixed(1)}%)` : "";
+      const pctTxt = typeof pp.positionPct === "number" ? ` (${(pp.positionPct * 100).toFixed(1)}%)` : "";
       riskParts.push(`建議 <b>${pp.shares}股</b>${pctTxt}`);
     }
-    if (pp.riskDollars !== null) riskParts.push(`止損虧 $${Math.round(pp.riskDollars)}`);
-    if (pp.gapLossDollars !== null) riskParts.push(`跳空 $${Math.round(pp.gapLossDollars)}`);
-    if (pp.beTrigger !== null && pp.beStop !== null) {
+    if (typeof pp.riskDollars === "number") riskParts.push(`止損虧 $${Math.round(pp.riskDollars)}`);
+    if (typeof pp.gapLossDollars === "number") riskParts.push(`跳空 $${Math.round(pp.gapLossDollars)}`);
+    if (typeof pp.beTrigger === "number" && typeof pp.beStop === "number") {
       riskParts.push(`+10%見 $${pp.beTrigger.toFixed(2)} 保本 $${pp.beStop.toFixed(2)}`);
     }
-    if (pp.target4r !== null && pp.target5r !== null) {
+    if (typeof pp.target4r === "number" && typeof pp.target5r === "number") {
       riskParts.push(`4R–5R <b>$${pp.target4r.toFixed(2)}–$${pp.target5r.toFixed(2)}</b>`);
     }
     if (riskParts.length) rows.push(`<div class="jlaw-row jlaw-risk">${riskParts.join(" · ")}</div>`);
@@ -760,6 +830,7 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeLevelSymbol,
     parseLevels,
     parseJlawLevels,
+    computeJlawIntradaySignal,
     formatJlawChecklistHtml,
     formatVolCompact,
     parseUpdatedAt,
@@ -788,8 +859,9 @@ if (typeof module !== "undefined" && module.exports) {
 if (typeof window !== "undefined" && typeof document !== "undefined") {
   const state = {
     settings: { ...DEFAULT_SETTINGS },
-    activeTab: "vcp", // "vcp" | "positions"
+    activeTab: "vcp", // "vcp" | "jlaw" | "positions"
     rows: [],
+    jlawRows: [],
     posRows: [],
     sortKey: "changePct",
     sortDir: "desc",
@@ -797,15 +869,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     isFetching: false,
     barsCache: { key: "", map: {} },
     marketWeak: false,
-    levels: { map: {}, updatedAt: null, exposureCeilingPct: 100, ts: 0, sig: "", status: "off", error: "" },
+    levels: { map: {}, jlawMap: {}, jlawActionableSymbols: [], jlawUpdatedAt: null, updatedAt: null, exposureCeilingPct: 100, ts: 0, sig: "", status: "off", error: "" },
     positions: { map: {}, sha: null, ts: 0, sig: "", status: "off", error: "" },
   };
 
   const els = {
     tabVcpBtn: document.getElementById("tabVcpBtn"),
+    tabJlawBtn: document.getElementById("tabJlawBtn"),
     tabPosBtn: document.getElementById("tabPosBtn"),
     watchlistTitle: document.getElementById("watchlistTitle"),
     stockCountBadge: document.getElementById("stockCountBadge"),
+    jlawCountBadge: document.getElementById("jlawCountBadge"),
     posCountBadge: document.getElementById("posCountBadge"),
     statusText: document.getElementById("statusText"),
     updatedAt: document.getElementById("updatedAt"),
@@ -933,17 +1007,33 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function renderTabs() {
     const isVcp = state.activeTab === "vcp";
+    const isJlaw = state.activeTab === "jlaw";
+    const isPos = state.activeTab === "positions";
     els.tabVcpBtn.classList.toggle("active", isVcp);
     els.tabVcpBtn.setAttribute("aria-selected", String(isVcp));
-    els.tabPosBtn.classList.toggle("active", !isVcp);
-    els.tabPosBtn.setAttribute("aria-selected", String(!isVcp));
+    if (els.tabJlawBtn) {
+      els.tabJlawBtn.classList.toggle("active", isJlaw);
+      els.tabJlawBtn.setAttribute("aria-selected", String(isJlaw));
+    }
+    els.tabPosBtn.classList.toggle("active", isPos);
+    els.tabPosBtn.setAttribute("aria-selected", String(isPos));
     els.stockCountBadge.textContent = String(state.rows.length);
+    if (els.jlawCountBadge) els.jlawCountBadge.textContent = String(state.jlawRows.length);
     els.posCountBadge.textContent = String(Object.keys(state.positions.map || {}).length);
   }
 
-  function renderVcpList() {
-    if (state.rows.length === 0) {
-      els.listContainer.innerHTML = `
+  function renderVcpList(mode = "vcp") {
+    const isJlaw = mode === "jlaw";
+    const targetRows = isJlaw ? state.jlawRows : state.rows;
+    if (targetRows.length === 0) {
+      els.listContainer.innerHTML = isJlaw
+        ? `
+        <div class="empty-state">
+          <h3>JLAW 暫時未有股票</h3>
+          <p>請先喺設定填寫 GitHub 唯讀 Token（讀取 <code>jlaw_quant_bot/data/jlaw_signals.json</code>），或等待下一次 <code>jlaw_quant_bot</code> 排程更新。</p>
+        </div>
+      `
+        : `
         <div class="empty-state">
           <h3>${escapeHtml(state.settings.watchlistName)} 暫時未有股票</h3>
           <p>今日未有符合 AI ≥ 8.0 分嘅 VCP 標的，或者等待下一次 <code>vcp_auto_bot</code> 排程自動更新。</p>
@@ -952,7 +1042,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       return;
     }
 
-    const sorted = sortRows(state.rows, state.sortKey, state.sortDir);
+    const sorted = sortRows(targetRows, state.sortKey, state.sortDir);
     els.listContainer.innerHTML = sorted
       .map((row) => {
         const cls = row.changePct > 0 ? "up" : row.changePct < 0 ? "down" : "flat";
@@ -974,7 +1064,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const sizingHtml = sizingLine && (!row.levels || row.levels.source !== "jlaw")
           ? `<div class="sizing-line${row.levelsStale ? " stale" : ""}">${escapeHtml(sizingLine)}</div>`
           : "";
-        const jlawChecklistHtml = formatJlawChecklistHtml(row.levels, row.levelsStale);
+        const jlawChecklistHtml = formatJlawChecklistHtml(row.levels, row.levelsStale, row);
         const tierOpts = {
           marketWeak: state.marketWeak,
           dayHigh: row.dayHigh,
@@ -1157,8 +1247,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
     if (state.activeTab === "positions") {
       renderPositionsList();
+    } else if (state.activeTab === "jlaw") {
+      renderVcpList("jlaw");
     } else {
-      renderVcpList();
+      renderVcpList("vcp");
     }
   }
 
@@ -1207,13 +1299,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   /** Read A/B/pivot/stop levels from vcp_auto_bot and best-effort merge jlaw_quant_bot signals. */
   async function loadLevels() {
-    const { ghToken, ghRepo, jlawGhRepo, watchlistName } = state.settings;
+    const { ghToken, ghRepo, jlawGhRepo } = state.settings;
     if (!ghToken || !ghRepo) {
-      state.levels = { map: {}, updatedAt: null, ts: 0, sig: "", status: "off", error: "" };
+      state.levels = { map: {}, jlawMap: {}, jlawActionableSymbols: [], jlawUpdatedAt: null, updatedAt: null, ts: 0, sig: "", status: "off", error: "" };
       return;
     }
-    const preferJlaw = String(watchlistName || "").trim().toUpperCase().includes("JLAW");
-    const sig = `${ghRepo}|${jlawGhRepo || ""}|${preferJlaw ? "jlaw" : "vcp"}|${ghToken}`;
+    const sig = `${ghRepo}|${jlawGhRepo || ""}|${ghToken}`;
     const fresh =
       state.levels.sig === sig &&
       Date.now() - state.levels.ts < (state.levels.status === "error" ? LEVELS_RETRY_MS : LEVELS_TTL_MS);
@@ -1239,15 +1330,18 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         : Promise.resolve(null);
 
       const [resp, jlawResp] = await Promise.all([vcpPromise, jlawPromise]);
-      let mergedMap = {};
+      let vcpMap = {};
+      let jlawMap = {};
+      let jlawActionableSymbols = [];
       let updatedAt = null;
+      let jlawUpdatedAt = null;
       let exposureCeilingPct = 100;
       let gotAny = false;
 
       if (resp.ok) {
         const json = await resp.json();
         if (json && typeof json === "object" && !Array.isArray(json)) {
-          mergedMap = { ...parseLevels(json) };
+          vcpMap = { ...parseLevels(json) };
           updatedAt = parseUpdatedAt(json.updated_at || json.updatedAt);
           exposureCeilingPct = parseExposureCeiling(json);
           gotAny = true;
@@ -1256,11 +1350,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (jlawResp && jlawResp.ok) {
         const jlawJson = await jlawResp.json().catch(() => null);
         if (jlawJson && typeof jlawJson === "object" && !Array.isArray(jlawJson)) {
-          const jlawMap = parseJlawLevels(jlawJson);
-          mergedMap = preferJlaw ? { ...mergedMap, ...jlawMap } : { ...jlawMap, ...mergedMap };
-          const jlawUpdated = parseUpdatedAt(jlawJson.updatedAt || jlawJson.updated_at);
-          if (preferJlaw && jlawUpdated) updatedAt = jlawUpdated;
-          else if (!updatedAt) updatedAt = jlawUpdated;
+          jlawMap = parseJlawLevels(jlawJson);
+          jlawActionableSymbols = Array.isArray(jlawJson.actionable_setups)
+            ? jlawJson.actionable_setups.map((x) => normalizeLevelSymbol(x && x.ticker)).filter(Boolean)
+            : [];
+          jlawUpdatedAt = parseUpdatedAt(jlawJson.updatedAt || jlawJson.updated_at);
+          if (!updatedAt) updatedAt = jlawUpdatedAt;
           gotAny = true;
         }
       }
@@ -1270,7 +1365,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         throw err;
       }
       state.levels = {
-        map: mergedMap,
+        map: { ...jlawMap, ...vcpMap },
+        jlawMap,
+        jlawActionableSymbols,
+        jlawUpdatedAt,
         updatedAt,
         exposureCeilingPct,
         ts: Date.now(),
@@ -1280,8 +1378,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       };
     } catch (err) {
       const reason = err && err.name === "AbortError" ? "逢時" : (err && err.message) || "未知錯誤";
-      // Fallback: levels unavailable -> hide them (rows keep price/volume), retry soon.
-      state.levels = { map: {}, updatedAt: null, exposureCeilingPct: 100, ts: Date.now(), sig, status: "error", error: reason };
+      state.levels = { map: {}, jlawMap: {}, jlawActionableSymbols: [], jlawUpdatedAt: null, updatedAt: null, exposureCeilingPct: 100, ts: Date.now(), sig, status: "error", error: reason };
     } finally {
       clearTimeout(timer);
     }
@@ -1425,17 +1522,30 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const matched = Array.isArray(watchlists)
         ? watchlists.find((w) => String(w.name || "").trim() === targetName)
         : null;
+      const matchedJlaw = Array.isArray(watchlists)
+        ? watchlists.find((w) => String(w.name || "").trim().toUpperCase() === "JLAW")
+        : null;
 
       let assets = [];
       if (matched && matched.id) {
         const detail = await alpacaFetch(`${base}/v2/watchlists/${matched.id}`);
         assets = Array.isArray(detail.assets) ? detail.assets : [];
       }
+      let jlawAssets = [];
+      if (matchedJlaw && matchedJlaw.id) {
+        const detailJlaw = await alpacaFetch(`${base}/v2/watchlists/${matchedJlaw.id}`);
+        jlawAssets = Array.isArray(detailJlaw.assets) ? detailJlaw.assets : [];
+      }
 
       await Promise.all([loadLevels(), loadPositions()]);
+      // Fallback: if Alpaca JLAW watchlist is empty, pull live quotes for jlaw_signals.json actionable_setups
+      if (jlawAssets.length === 0 && Array.isArray(state.levels.jlawActionableSymbols) && state.levels.jlawActionableSymbols.length > 0) {
+        jlawAssets = state.levels.jlawActionableSymbols.map((sym) => ({ symbol: sym, name: sym }));
+      }
       const posSymbols = Object.keys(state.positions.map || {});
       const vcpSymbols = assets.map((a) => String(a.symbol || "").toUpperCase()).filter(Boolean);
-      const allStockSymbols = Array.from(new Set([...vcpSymbols, ...posSymbols]));
+      const jlawSymbols = jlawAssets.map((a) => String(a.symbol || "").toUpperCase()).filter(Boolean);
+      const allStockSymbols = Array.from(new Set([...vcpSymbols, ...jlawSymbols, ...posSymbols]));
       const querySymbols = Array.from(new Set([...allStockSymbols, ...INDEX_SYMBOLS]));
 
       let snapshots = {};
@@ -1449,6 +1559,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         ? await Promise.all([loadAvgVolumes(allStockSymbols), loadLiveSipBars(allStockSymbols)])
         : [{}, {}];
       const levelsStale = isLevelsStale(state.levels.updatedAt);
+      const jlawStale = isLevelsStale(state.levels.jlawUpdatedAt || state.levels.updatedAt);
       const nowDate = new Date();
       const assetBySym = {};
       for (const a of assets) {
@@ -1456,7 +1567,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (s) assetBySym[s] = a;
       }
 
-      function buildRow(assetObj) {
+      function buildRow(assetObj, levelsSource = null, isStaleFlag = levelsStale) {
         const sym = String(assetObj.symbol || "").toUpperCase();
         const row = computeRowMetrics(assetObj, snapshots ? snapshots[sym] : null);
         const sipBar = liveSipMap[sym];
@@ -1468,21 +1579,25 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           if (typeof sipBar.l === "number") row.dayLow = sipBar.l;
         }
         const excludeDate = row.dailyBarT ? String(row.dailyBarT).slice(0, 10) : "";
+        const sessionFrac = getSessionFraction(row.dailyBarT, nowDate);
+        row.sessionFraction = sessionFrac;
         row.avgVolume = avgVolumeFromBars(barsMap[sym], excludeDate);
         row.volRatio = computeVolRatio(
           row.volume,
           row.avgVolume,
-          getSessionFraction(row.dailyBarT, nowDate)
+          sessionFrac
         );
-        row.levels = state.levels.map[normalizeLevelSymbol(sym)] || null;
-        row.levelsStale = levelsStale;
+        const lvMap = levelsSource || state.levels.map;
+        row.levels = lvMap[normalizeLevelSymbol(sym)] || null;
+        row.levelsStale = isStaleFlag;
         return row;
       }
 
-      state.rows = assets.map(buildRow);
+      state.rows = assets.map((a) => buildRow(a, state.levels.map, levelsStale));
+      state.jlawRows = jlawAssets.map((a) => buildRow(a, state.levels.jlawMap, jlawStale));
       state.posRows = posSymbols.map((sym) => {
         const assetObj = assetBySym[sym] || { symbol: sym, name: sym };
-        const row = buildRow(assetObj);
+        const row = buildRow(assetObj, state.levels.map, levelsStale);
         row.pos = state.positions.map[sym];
         row.pnl = computePositionPnl(row.price, row.pos);
         return row;
@@ -1612,6 +1727,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       state.activeTab = "vcp";
       renderList();
     });
+    if (els.tabJlawBtn) {
+      els.tabJlawBtn.addEventListener("click", () => {
+        state.activeTab = "jlaw";
+        renderList();
+      });
+    }
     els.tabPosBtn.addEventListener("click", () => {
       state.activeTab = "positions";
       renderList();
