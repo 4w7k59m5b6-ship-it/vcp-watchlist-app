@@ -293,8 +293,49 @@ body {
 }
 
 .levels-line.stale,
-.sizing-line.stale {
+.sizing-line.stale,
+.jlaw-checklist.stale {
   opacity: 0.45;
+}
+
+.jlaw-checklist {
+  margin-top: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border-left: 2.5px solid #2563eb;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #374151;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.jlaw-row {
+  margin-top: 2px;
+}
+
+.jlaw-row:first-child {
+  margin-top: 0;
+}
+
+.jlaw-tag {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+  font-weight: 700;
+  font-size: 10px;
+}
+
+.jlaw-risk {
+  color: #1e40af;
+}
+
+.jlaw-ai-note {
+  color: var(--muted);
+  font-style: italic;
 }
 
 .sizing-line {

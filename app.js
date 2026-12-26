@@ -224,7 +224,23 @@ function positiveNumOrNull(v) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
 }
 
-/** Build {SYMBOL: {a, b, pivot, stop, chaseA, chaseB, aiScore}} from jlaw_signals.json. */
+const JLAW_EDGE_LABELS = {
+  BOL_FLIP_SUPPORT: "前高互換(BOL)",
+  MA_ZONE_SUPPORT: "均線支持帶(10/20EMA)",
+  LOW_VOL_PULLBACK: "低量拉回",
+  RS_LINE_RESONANCE: "RS線60日新高",
+  EARNINGS_OR_GAP_CATALYST: "業績/跳空催化",
+};
+
+function formatVolCompact(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
+  return String(Math.round(n));
+}
+
+/** Build {SYMBOL: {a, b, pivot, stop, chaseA, chaseB, aiScore, jlaw}} from jlaw_signals.json. */
 function parseJlawLevels(json) {
   const map = {};
   if (!json || typeof json !== "object") return map;
@@ -234,20 +250,152 @@ function parseJlawLevels(json) {
       const sym = normalizeLevelSymbol(item && item.ticker);
       if (!sym || map[sym]) continue;
       const entry = positiveNumOrNull(item.entry_price);
+      const pivot = positiveNumOrNull(item.pivot_price);
+      const stop = positiveNumOrNull(item.stop_loss);
+      const cl = item && typeof item.intraday_checklist === "object" ? item.intraday_checklist : null;
+      const pp = item && typeof item.position_plan === "object" ? item.position_plan : null;
+      const tlBreak = cl ? positiveNumOrNull(cl.trendline_break_price) : null;
+      const tlCap = cl ? positiveNumOrNull(cl.trendline_max_chase) : null;
+      const pivCap = cl ? positiveNumOrNull(cl.pivot_max_chase) : (pivot ? Math.round(pivot * 1.02 * 100) / 100 : null);
       const isBreakout = String(item.setup_type || "").includes("BREAKOUT");
+      const bTrigger = tlBreak || pivot;
+      const bChase = tlBreak ? tlCap : pivCap;
       map[sym] = {
         a: entry,
-        b: null,
-        pivot: positiveNumOrNull(item.pivot_price),
-        stop: positiveNumOrNull(item.stop_loss),
+        b: bTrigger && bTrigger !== entry ? bTrigger : null,
+        pivot,
+        stop,
         chaseA: entry && isBreakout ? Math.round(entry * 1.02 * 100) / 100 : null,
-        chaseB: null,
+        chaseB: bTrigger && bTrigger !== entry ? bChase : null,
         aiScore: positiveNumOrNull(item.ai_score),
         source: "jlaw",
+        jlaw: {
+          setupType: String(item.setup_type || ""),
+          scoreTotal: positiveNumOrNull(item.score_total),
+          rsRating: positiveNumOrNull(item.rs_rating),
+          fundamentalStatus: item.fundamental_status ? String(item.fundamental_status) : "",
+          daysToEarnings: typeof item.days_to_earnings === "number" && Number.isFinite(item.days_to_earnings)
+            ? Math.round(item.days_to_earnings)
+            : null,
+          edgesHit: Array.isArray(item.edges_hit) ? item.edges_hit.map(String) : [],
+          stopPct: typeof item.stop_pct === "number" && Number.isFinite(item.stop_pct) ? item.stop_pct : null,
+          aiVerdict: item.ai_verdict ? String(item.ai_verdict) : "",
+          aiStatus: item.ai_status ? String(item.ai_status) : "",
+          checklist: cl
+            ? {
+                ema10: positiveNumOrNull(cl.ema10),
+                ema20: positiveNumOrNull(cl.ema20),
+                pullbackLow: positiveNumOrNull(cl.pullback_zone_low),
+                pullbackHigh: positiveNumOrNull(cl.pullback_zone_high),
+                pivotPrice: positiveNumOrNull(cl.pivot_price) || pivot,
+                pivotMaxChase: pivCap,
+                trendlineBreak: tlBreak,
+                trendlineMaxChase: tlCap,
+                avgVol50d: positiveNumOrNull(cl.avg_vol_50d),
+                prevVol: positiveNumOrNull(cl.prev_vol),
+                breakoutVolMin: positiveNumOrNull(cl.breakout_vol_min),
+                pullbackVolMax: positiveNumOrNull(cl.pullback_vol_max),
+              }
+            : null,
+          plan: pp
+            ? {
+                shares: typeof pp.shares === "number" && Number.isFinite(pp.shares) ? Math.round(pp.shares) : null,
+                positionPct: typeof pp.position_pct === "number" && Number.isFinite(pp.position_pct) ? pp.position_pct : null,
+                riskDollars: positiveNumOrNull(pp.risk_dollars),
+                gapLossDollars: positiveNumOrNull(pp.gap_loss_dollars),
+                beTrigger: positiveNumOrNull(pp.breakeven_trigger_price),
+                beStop: entry ? Math.round(entry * 1.005 * 100) / 100 : null,
+                target4r: positiveNumOrNull(pp.target_4r_price),
+                target5r: positiveNumOrNull(pp.target_5r_price),
+              }
+            : null,
+        },
       };
     }
   }
   return map;
+}
+
+/** Render concise HTML checklist panel for JLaw-sourced rows (XSS-escaped, graceful on legacy JSON). */
+function formatJlawChecklistHtml(levels, isStale) {
+  if (!levels || levels.source !== "jlaw" || !levels.jlaw) return "";
+  const j = levels.jlaw;
+  const rows = [];
+
+  const metaParts = [];
+  if (j.setupType) metaParts.push(`<span class="jlaw-tag">${escapeHtml(j.setupType)}</span>`);
+  if (j.scoreTotal !== null) metaParts.push(`評分 <b>${j.scoreTotal.toFixed(1)}</b>`);
+  if (j.rsRating !== null) metaParts.push(`RS ${Math.round(j.rsRating)}`);
+  if (j.fundamentalStatus) metaParts.push(`基本面 ${escapeHtml(j.fundamentalStatus)}`);
+  if (j.daysToEarnings !== null) {
+    const warn = j.daysToEarnings >= 0 && j.daysToEarnings <= 5 ? "⚠️" : "";
+    metaParts.push(`${warn}財報 ${j.daysToEarnings}d`);
+  }
+  if (levels.aiScore !== null) {
+    const verd = j.aiVerdict ? `(${escapeHtml(j.aiVerdict)})` : "";
+    metaParts.push(`AI <b>${levels.aiScore.toFixed(1)}</b>${verd}`);
+  }
+  if (metaParts.length) rows.push(`<div class="jlaw-row jlaw-meta">${metaParts.join(" · ")}</div>`);
+
+  if (j.edgesHit && j.edgesHit.length) {
+    const labels = j.edgesHit.map((e) => JLAW_EDGE_LABELS[e] || e).map(escapeHtml);
+    rows.push(`<div class="jlaw-row">優勢(${labels.length})：${labels.join(" ＋ ")}</div>`);
+  }
+
+  const cl = j.checklist;
+  if (cl) {
+    const pbParts = [];
+    if (cl.pullbackLow !== null && cl.pullbackHigh !== null) {
+      pbParts.push(`🅰 回踩 <b>$${cl.pullbackLow.toFixed(2)}–$${cl.pullbackHigh.toFixed(2)}</b>`);
+    }
+    if (cl.ema10 !== null && cl.ema20 !== null) {
+      pbParts.push(`(10E ${cl.ema10.toFixed(2)} / 20E ${cl.ema20.toFixed(2)})`);
+    }
+    if (cl.pullbackVolMax !== null) {
+      const avgTxt = cl.avgVol50d !== null ? ` / 50D ${formatVolCompact(cl.avgVol50d)}` : "";
+      pbParts.push(`縮量 &lt;<b>${formatVolCompact(cl.pullbackVolMax)}</b>${avgTxt}`);
+    }
+    if (pbParts.length) rows.push(`<div class="jlaw-row">${pbParts.join(" · ")}</div>`);
+
+    const boParts = [];
+    if (cl.trendlineBreak !== null) {
+      const cap = cl.trendlineMaxChase !== null ? ` (≤${cl.trendlineMaxChase.toFixed(2)})` : "";
+      boParts.push(`斜線 <b>$${cl.trendlineBreak.toFixed(2)}</b>${cap}`);
+    }
+    if (cl.pivotPrice !== null) {
+      const cap = cl.pivotMaxChase !== null ? ` (≤${cl.pivotMaxChase.toFixed(2)})` : "";
+      boParts.push(`Pivot <b>$${cl.pivotPrice.toFixed(2)}</b>${cap}`);
+    }
+    if (cl.breakoutVolMin !== null) {
+      const prevTxt = cl.prevVol !== null ? ` / 昨量 ${formatVolCompact(cl.prevVol)}` : "";
+      boParts.push(`放量 &gt;<b>${formatVolCompact(cl.breakoutVolMin)}</b>${prevTxt}`);
+    }
+    if (boParts.length) rows.push(`<div class="jlaw-row">🅱 突破 ${boParts.join(" · ")}</div>`);
+  }
+
+  const pp = j.plan;
+  if (pp && (pp.shares || pp.beTrigger || pp.target4r)) {
+    const riskParts = [];
+    if (pp.shares) {
+      const pctTxt = pp.positionPct !== null ? ` (${(pp.positionPct * 100).toFixed(1)}%)` : "";
+      riskParts.push(`建議 <b>${pp.shares}股</b>${pctTxt}`);
+    }
+    if (pp.riskDollars !== null) riskParts.push(`止損虧 $${Math.round(pp.riskDollars)}`);
+    if (pp.gapLossDollars !== null) riskParts.push(`跳空 $${Math.round(pp.gapLossDollars)}`);
+    if (pp.beTrigger !== null && pp.beStop !== null) {
+      riskParts.push(`+10%見 $${pp.beTrigger.toFixed(2)} 保本 $${pp.beStop.toFixed(2)}`);
+    }
+    if (pp.target4r !== null && pp.target5r !== null) {
+      riskParts.push(`4R–5R <b>$${pp.target4r.toFixed(2)}–$${pp.target5r.toFixed(2)}</b>`);
+    }
+    if (riskParts.length) rows.push(`<div class="jlaw-row jlaw-risk">${riskParts.join(" · ")}</div>`);
+  }
+
+  if (j.aiStatus) {
+    rows.push(`<div class="jlaw-row jlaw-ai-note">↳ ${escapeHtml(j.aiStatus)}</div>`);
+  }
+  if (!rows.length) return "";
+  return `<div class="jlaw-checklist${isStale ? " stale" : ""}">${rows.join("")}</div>`;
 }
 
 /** Build {SYMBOL: {a, b, pivot, stop, chaseA, chaseB, aiScore}} from vcp_candidates.json or jlaw_signals.json. */
@@ -376,12 +524,17 @@ function formatSizingLine(levels, opts) {
   return parts.length > 0 ? `倉位：${parts.join(" · ")}` : "";
 }
 
-/** vcp_auto_bot writes updated_at as a naive HKT string: "YYYY-MM-DD HH:MM:SS". */
+/** Parse vcp_auto_bot naive HKT ("YYYY-MM-DD HH:MM:SS") or jlaw_quant_bot ISO-8601 timestamps. */
 function parseUpdatedAt(str) {
-  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})$/.exec(String(str || "").trim());
-  if (!m) return null;
-  const d = new Date(`${m[1]}T${m[2]}+08:00`);
-  return Number.isNaN(d.getTime()) ? null : d;
+  const s = String(str || "").trim();
+  if (!s) return null;
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})$/.exec(s);
+  if (m) {
+    const d = new Date(`${m[1]}T${m[2]}+08:00`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const iso = new Date(s);
+  return Number.isNaN(iso.getTime()) ? null : iso;
 }
 
 function isLevelsStale(updatedAt, now = new Date(), maxDays = LEVELS_STALE_DAYS) {
@@ -607,6 +760,8 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeLevelSymbol,
     parseLevels,
     parseJlawLevels,
+    formatJlawChecklistHtml,
+    formatVolCompact,
     parseUpdatedAt,
     isLevelsStale,
     formatLevelsLine,
@@ -816,9 +971,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           maxPosPct: state.settings.maxPosPct,
           exposureCeilingPct: state.levels.exposureCeilingPct,
         });
-        const sizingHtml = sizingLine
+        const sizingHtml = sizingLine && (!row.levels || row.levels.source !== "jlaw")
           ? `<div class="sizing-line${row.levelsStale ? " stale" : ""}">${escapeHtml(sizingLine)}</div>`
           : "";
+        const jlawChecklistHtml = formatJlawChecklistHtml(row.levels, row.levelsStale);
         const tierOpts = {
           marketWeak: state.marketWeak,
           dayHigh: row.dayHigh,
@@ -836,7 +992,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const actionBtn = state.settings.ghToken
           ? `<button class="row-action-btn" type="button" data-action-pos="${escapeHtml(row.symbol)}">${pos ? "✎ 持倉" : "＋ 買入"}</button>`
           : "";
-        const subLeft = `${levelsHtml}${sizingHtml}${badgesHtml}`;
+        const subLeft = `${levelsHtml}${sizingHtml}${jlawChecklistHtml}${badgesHtml}`;
         const subRowHtml = subLeft || actionBtn
           ? `<div class="vcp-subrow"><div class="vcp-sub-left">${subLeft}</div>${actionBtn}</div>`
           : "";
@@ -1051,12 +1207,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   /** Read A/B/pivot/stop levels from vcp_auto_bot and best-effort merge jlaw_quant_bot signals. */
   async function loadLevels() {
-    const { ghToken, ghRepo, jlawGhRepo } = state.settings;
+    const { ghToken, ghRepo, jlawGhRepo, watchlistName } = state.settings;
     if (!ghToken || !ghRepo) {
       state.levels = { map: {}, updatedAt: null, ts: 0, sig: "", status: "off", error: "" };
       return;
     }
-    const sig = `${ghRepo}|${jlawGhRepo || ""}|${ghToken}`;
+    const preferJlaw = String(watchlistName || "").trim().toUpperCase().includes("JLAW");
+    const sig = `${ghRepo}|${jlawGhRepo || ""}|${preferJlaw ? "jlaw" : "vcp"}|${ghToken}`;
     const fresh =
       state.levels.sig === sig &&
       Date.now() - state.levels.ts < (state.levels.status === "error" ? LEVELS_RETRY_MS : LEVELS_TTL_MS);
@@ -1100,8 +1257,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const jlawJson = await jlawResp.json().catch(() => null);
         if (jlawJson && typeof jlawJson === "object" && !Array.isArray(jlawJson)) {
           const jlawMap = parseJlawLevels(jlawJson);
-          mergedMap = { ...jlawMap, ...mergedMap };
-          if (!updatedAt) updatedAt = parseUpdatedAt(jlawJson.updatedAt || jlawJson.updated_at);
+          mergedMap = preferJlaw ? { ...mergedMap, ...jlawMap } : { ...jlawMap, ...mergedMap };
+          const jlawUpdated = parseUpdatedAt(jlawJson.updatedAt || jlawJson.updated_at);
+          if (preferJlaw && jlawUpdated) updatedAt = jlawUpdated;
+          else if (!updatedAt) updatedAt = jlawUpdated;
           gotAny = true;
         }
       }
