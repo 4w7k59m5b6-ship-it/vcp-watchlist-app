@@ -238,6 +238,22 @@ body {
   align-items: center;
   gap: 5px;
   margin-top: 3px;
+  min-width: 0;
+}
+
+.sector-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: #4b5563;
+  background: #f3f4f6;
+  border: 1px solid #e5e7eb;
+  padding: 0 5px;
+  border-radius: 3px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 96px;
 }
 
 .us-badge {

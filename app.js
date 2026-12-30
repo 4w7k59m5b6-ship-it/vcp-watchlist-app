@@ -258,6 +258,34 @@ function positiveNumOrNull(v) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
 }
 
+const SECTOR_LABELS_ZH = {
+  Technology: "科技",
+  Healthcare: "醫療保健",
+  "Financial Services": "金融",
+  Industrials: "工業",
+  "Consumer Cyclical": "非必需消費",
+  "Consumer Defensive": "必需消費",
+  "Communication Services": "通訊服務",
+  Energy: "能源",
+  "Basic Materials": "原物料",
+  "Real Estate": "房地產",
+  Utilities: "公用事業",
+};
+
+function cleanSectorText(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const lo = s.toLowerCase();
+  if (lo === "unknown" || lo === "none" || lo === "n/a") return "";
+  return s;
+}
+
+function formatSectorZh(sector) {
+  const s = cleanSectorText(sector);
+  if (!s) return "";
+  return SECTOR_LABELS_ZH[s] || s;
+}
+
 const JLAW_EDGE_LABELS = {
   BOL_FLIP_SUPPORT: "前高互換(BOL)",
   MA_ZONE_SUPPORT: "均線支持帶(10/20EMA)",
@@ -302,6 +330,8 @@ function parseJlawLevels(json) {
         chaseA: entry && isBreakout ? Math.round(entry * 1.02 * 100) / 100 : null,
         chaseB: bTrigger && bTrigger !== entry ? bChase : null,
         aiScore: positiveNumOrNull(item.ai_score),
+        sector: cleanSectorText(item.sector),
+        industryGroup: cleanSectorText(item.industry_group),
         source: "jlaw",
         jlaw: {
           setupType: String(item.setup_type || ""),
@@ -428,6 +458,7 @@ function formatJlawChecklistHtml(levels, isStale, row = null) {
 
   const metaParts = [];
   if (j.setupType) metaParts.push(`<span class="jlaw-tag">${escapeHtml(j.setupType)}</span>`);
+  if (levels.industryGroup) metaParts.push(escapeHtml(levels.industryGroup));
   if (typeof j.scoreTotal === "number") metaParts.push(`評分 <b>${j.scoreTotal.toFixed(1)}</b>`);
   if (typeof j.rsRating === "number") metaParts.push(`RS ${Math.round(j.rsRating)}`);
   if (j.fundamentalStatus) metaParts.push(`基本面 ${escapeHtml(j.fundamentalStatus)}`);
@@ -522,6 +553,8 @@ function parseLevels(json) {
         chaseA: positiveNumOrNull(item.chase_a_price),
         chaseB: positiveNumOrNull(item.chase_b_price),
         aiScore: positiveNumOrNull(item.ai_score),
+        sector: cleanSectorText(item.sector),
+        industryGroup: cleanSectorText(item.industry_group || item.industry),
       };
     }
   }
@@ -855,6 +888,7 @@ if (typeof module !== "undefined" && module.exports) {
     formatChangePct,
     formatVolume,
     sortRows,
+    formatSectorZh,
     escapeHtml,
     etDateString,
     getSessionFraction,
@@ -1120,6 +1154,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const subRowHtml = subLeft || actionBtn
           ? `<div class="vcp-subrow"><div class="vcp-sub-left">${subLeft}</div>${actionBtn}</div>`
           : "";
+        const sectorZh = formatSectorZh(row.levels && row.levels.sector);
+        const sectorBadgeHtml = sectorZh
+          ? `<span class="sector-badge" title="${escapeHtml(row.levels.industryGroup || row.levels.sector)}">${escapeHtml(sectorZh)}</span>`
+          : "";
         return `
           <a class="${rowCls}" href="${tvUrl}" target="_blank" rel="noopener noreferrer">
             <div class="cell-name">
@@ -1127,6 +1165,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
               <div class="ticker-sub">
                 <span class="us-badge">US</span>
                 <span class="ticker-code">${escapeHtml(row.symbol)}</span>
+                ${sectorBadgeHtml}
               </div>
             </div>
             <div class="cell-num">${formatPrice(row.price)}${trigHtml}</div>
@@ -1231,6 +1270,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const targetLine = targetParts.length > 0 ? targetParts.join(" · ") : "未設賣出目標";
         const noteStr = pos.note ? ` · ${escapeHtml(pos.note)}` : "";
 
+        const sectorZh = formatSectorZh(row.levels && row.levels.sector);
+        const sectorBadgeHtml = sectorZh
+          ? `<span class="sector-badge" title="${escapeHtml(row.levels.industryGroup || row.levels.sector)}">${escapeHtml(sectorZh)}</span>`
+          : "";
         return `
           <a class="${rowCls}" href="${tvUrl}" target="_blank" rel="noopener noreferrer">
             <div class="cell-name">
@@ -1238,6 +1281,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
               <div class="ticker-sub">
                 <span class="us-badge">US</span>
                 <span class="ticker-code">${escapeHtml(row.symbol)}</span>
+                ${sectorBadgeHtml}
               </div>
             </div>
             <div class="cell-num">${formatPrice(row.price)}</div>
