@@ -169,7 +169,19 @@ body {
   gap: 2px;
 }
 
-.col-name { justify-content: flex-start; text-align: left; }
+.col-name-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.sort-sep {
+  color: var(--border);
+  font-size: 12px;
+  user-select: none;
+}
+.col-name, .col-ai { justify-content: flex-start; text-align: left; }
 .col-price, .col-change, .col-vol { justify-content: flex-end; text-align: right; }
 
 .sort-btn.active {

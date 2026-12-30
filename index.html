@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" href="icon.svg" />
-  <link rel="stylesheet" href="styles.css?v=12" />
+  <link rel="stylesheet" href="styles.css?v=13" />
 </head>
 <body data-color-mode="cn">
   <header class="topbar">
@@ -53,9 +53,15 @@
   </div>
 
   <div class="table-header" role="row">
-    <button class="col-name sort-btn" data-sort="symbol" type="button">
-      名稱 <span class="sort-arrow" data-arrow="symbol"></span>
-    </button>
+    <div class="col-name-group">
+      <button class="col-name sort-btn" data-sort="symbol" type="button">
+        名稱 <span class="sort-arrow" data-arrow="symbol"></span>
+      </button>
+      <span class="sort-sep" aria-hidden="true">·</span>
+      <button class="col-ai sort-btn" data-sort="aiScore" type="button">
+        AI分 <span class="sort-arrow" data-arrow="aiScore">↕</span>
+      </button>
+    </div>
     <button class="col-price sort-btn" data-sort="price" type="button">
       價格 <span class="sort-arrow" data-arrow="price">↕</span>
     </button>
@@ -218,6 +224,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=12"></script>
+  <script src="app.js?v=13"></script>
 </body>
 </html>

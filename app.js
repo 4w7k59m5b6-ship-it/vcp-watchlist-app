@@ -191,17 +191,51 @@ function formatVolume(val) {
   return Math.round(val).toLocaleString("en-US");
 }
 
+function getRowAiScore(row) {
+  if (typeof row.aiScore === "number" && Number.isFinite(row.aiScore)) return row.aiScore;
+  const lv = row.levels;
+  if (lv && typeof lv.aiScore === "number" && Number.isFinite(lv.aiScore)) return lv.aiScore;
+  return null;
+}
+
+function getRowJlawScore(row) {
+  if (typeof row.jlawScore === "number" && Number.isFinite(row.jlawScore)) return row.jlawScore;
+  const jl = row.levels && row.levels.jlaw;
+  if (jl && typeof jl.scoreTotal === "number" && Number.isFinite(jl.scoreTotal)) return jl.scoreTotal;
+  return null;
+}
+
+function compareJlawScoreFallback(a, b) {
+  const ja = getRowJlawScore(a);
+  const jb = getRowJlawScore(b);
+  if (ja !== null && jb !== null && ja !== jb) return jb - ja;
+  if (ja === null && jb !== null) return 1;
+  if (ja !== null && jb === null) return -1;
+  return a.symbol.localeCompare(b.symbol);
+}
+
 function sortRows(rows, sortKey, sortDir) {
   const dir = sortDir === "asc" ? 1 : -1;
   return [...rows].sort((a, b) => {
     if (sortKey === "symbol") {
       return a.symbol.localeCompare(b.symbol) * dir;
     }
+    if (sortKey === "aiScore") {
+      const va = getRowAiScore(a);
+      const vb = getRowAiScore(b);
+      if (va === null && vb === null) return compareJlawScoreFallback(a, b);
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      if (va !== vb) return (va - vb) * dir;
+      return compareJlawScoreFallback(a, b);
+    }
     const va = a[sortKey];
     const vb = b[sortKey];
-    if (va === null && vb === null) return a.symbol.localeCompare(b.symbol);
-    if (va === null) return 1;
-    if (vb === null) return -1;
+    const aMissing = va === null || va === undefined || Number.isNaN(va);
+    const bMissing = vb === null || vb === undefined || Number.isNaN(vb);
+    if (aMissing && bMissing) return a.symbol.localeCompare(b.symbol);
+    if (aMissing) return 1;
+    if (bMissing) return -1;
     if (va === vb) return a.symbol.localeCompare(b.symbol);
     return (va - vb) * dir;
   });
@@ -1589,6 +1623,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         );
         const lvMap = levelsSource || state.levels.map;
         row.levels = lvMap[normalizeLevelSymbol(sym)] || null;
+        row.aiScore = getRowAiScore(row);
+        row.jlawScore = getRowJlawScore(row);
         row.levelsStale = isStaleFlag;
         return row;
       }
@@ -1730,11 +1766,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (els.tabJlawBtn) {
       els.tabJlawBtn.addEventListener("click", () => {
         state.activeTab = "jlaw";
+        state.sortKey = "aiScore";
+        state.sortDir = "desc";
         renderList();
       });
     }
     els.tabPosBtn.addEventListener("click", () => {
       state.activeTab = "positions";
+      if (state.sortKey === "aiScore") {
+        state.sortKey = "changePct";
+        state.sortDir = "desc";
+      }
       renderList();
     });
     els.listContainer.addEventListener("click", (e) => {
