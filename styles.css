@@ -717,3 +717,39 @@ body {
   background: #fee2e2;
   color: #b91c1c;
 }
+
+.jlaw-legend-details {
+  margin: 10px 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.jlaw-legend-summary {
+  padding: 8px 10px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.jlaw-legend-summary::-webkit-details-marker {
+  display: none;
+}
+
+.jlaw-legend-body {
+  padding: 0 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  line-height: 1.45;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.jlaw-legend-body b {
+  color: var(--text);
+}

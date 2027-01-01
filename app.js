@@ -933,6 +933,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     posRows: [],
     sortKey: "changePct",
     sortDir: "desc",
+    jlawLegendOpen: false,
     timerId: null,
     isFetching: false,
     barsCache: { key: "", map: {} },
@@ -1176,7 +1177,33 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         `;
       })
       .join("");
-    if (sorted.some((r) => formatLevelsLine(r.levels))) {
+    if (isJlaw) {
+      els.listContainer.insertAdjacentHTML(
+        "beforeend",
+        `<details id="jlawLegendDetails" class="jlaw-legend-details"${state.jlawLegendOpen ? " open" : ""}>` +
+          '<summary class="jlaw-legend-summary">📖 JLAW 狀態標籤與價位說明（點擊展開）</summary>' +
+          '<div class="jlaw-legend-body">' +
+            '<div><b>價位代號</b>：A＝參考進場／回踩價　B＝斜線(TL)或 Pivot 突破價　止損＝跌穿即離場（已買入後請存「持倉」鎖死止損，切勿向下移）</div>' +
+            '<div><b>🔥 突破放量達標</b>：價 ≥ B 且量 ≥ 1.4x（標準突破買點，勿高於追價上限）</div>' +
+            '<div><b>🟡 破位觀察量能</b>：價 ≥ B 但量 1.0x–1.39x（睇盤中／尾市能否補量至 ≥ 1.4x）</div>' +
+            '<div><b>⚠️ 破位但量不足</b>：價 ≥ B 但量 &lt; 1.0x（提防假突破，暫勿急追）</div>' +
+            '<div><b>🟢 回踩縮量達標</b>：價喺 🅰 回踩區且半日／收市量 &lt; 0.75x（賣壓乾涸，配止跌陽燭可考慮）</div>' +
+            '<div><b>🟡 暫縮量待尾市確認</b>：喺 🅰 回踩區暫縮量但未到美股半日，待尾市確認無出貨</div>' +
+            '<div><b>🔵 位於回踩區</b>：價喺 🅰 回踩區、量能中性（0.75x–1.19x），觀察企穩</div>' +
+            '<div><b>⚠️ 回踩放量留意</b>：回踩時量 ≥ 1.2x（小心機構派貨／接飛刀）</div>' +
+            '<div><b>📊 收市量／預估全日</b>：價夾喺回踩區與突破價中間，未觸發買賣訊號，觀望</div>' +
+            '<div><b>🔴 跌穿止損</b>：現價 ≤ 止損價（形態失效；已持倉應嚴格止蝕）</div>' +
+            '<div><b>⏳ 開市頭15m量能未穩</b>：美股開市頭 15 分鐘（加上免費 SIP 延遲），建議開市 30 分鐘後再睇量比</div>' +
+          '</div>' +
+        '</details>'
+      );
+      const legendEl = document.getElementById("jlawLegendDetails");
+      if (legendEl) {
+        legendEl.addEventListener("toggle", () => {
+          state.jlawLegendOpen = legendEl.open;
+        });
+      }
+    } else if (sorted.some((r) => formatLevelsLine(r.levels))) {
       const sizingNote = state.settings.accountUsd > 0
         ? '<br/>倉位：A(半倉)＝50%試倉；B(標準)＝未入A時100%滿倉（已入A則破B補至B股數）'
         : '';
